@@ -149,7 +149,7 @@ inventory.get("/snapshots/:id/observations", async (c) => {
     p.result(
       results.map((r) => ({
         ...r,
-        asset: {id:r.assetId,scopeId:s.scopeId,kind:r.kind,key:r.host},
+        asset: { id: r.assetId, scopeId: s.scopeId, kind: r.kind, key: r.host },
         snapshotId: s.id,
         source: summary(s).source,
         observedAt: s.observedAt,
@@ -162,9 +162,9 @@ inventory.get("/snapshots/:id/findings", async (c) => {
   const s = await snapshot(c.env.AEGIS_DB, c.req.param("id")),
     p = page(c.req.url, s.id + "/findings");
   const rows = await c.env.AEGIS_DB.prepare(
-    `SELECT f.*,coalesce(e.reviewState,'unreviewed') AS reviewState,coalesce(e.version,0) AS version FROM imported_findings f LEFT JOIN inventory_events e ON e.id=(SELECT id FROM inventory_events WHERE scopeId=? AND fingerprint=f.fingerprint AND expiresAt>? ORDER BY version DESC LIMIT 1) WHERE f.snapshotId=? ORDER BY f.ordinal LIMIT ? OFFSET ?`,
+    `SELECT f.*,CASE WHEN e.expiresAt>? THEN e.reviewState ELSE 'unreviewed' END AS reviewState,coalesce(e.version,0) AS version FROM imported_findings f LEFT JOIN inventory_events e ON e.id=(SELECT id FROM inventory_events WHERE scopeId=? AND fingerprint=f.fingerprint ORDER BY version DESC LIMIT 1) WHERE f.snapshotId=? ORDER BY f.ordinal LIMIT ? OFFSET ?`,
   )
-    .bind(s.scopeId, now(), s.id, p.limit, p.offset)
+    .bind(now(), s.scopeId, s.id, p.limit, p.offset)
     .all();
   return c.json(
     p.result(
@@ -280,7 +280,7 @@ inventory.patch("/scopes/:id/findings/:fp", async (c) => {
   const t = now();
   const result = await db
     .prepare(
-      `INSERT INTO inventory_events(scopeId,actor,action,fingerprint,previous,reviewState,version,at,expiresAt) SELECT ?1,?2,'review',?3,coalesce((SELECT reviewState FROM inventory_events WHERE scopeId=?1 AND fingerprint=?3 ORDER BY version DESC LIMIT 1),'unreviewed'),?4,?5+1,?6,?7 WHERE coalesce((SELECT max(version) FROM inventory_events WHERE scopeId=?1 AND fingerprint=?3),0)=?5`,
+      `INSERT INTO inventory_events(scopeId,actor,action,fingerprint,previous,reviewState,version,at,expiresAt) SELECT ?1,?2,'review',?3,coalesce((SELECT reviewState FROM inventory_events WHERE scopeId=?1 AND fingerprint=?3 AND expiresAt>?6 ORDER BY version DESC LIMIT 1),'unreviewed'),?4,?5+1,?6,?7 WHERE coalesce((SELECT max(version) FROM inventory_events WHERE scopeId=?1 AND fingerprint=?3),0)=?5`,
     )
     .bind(
       id,

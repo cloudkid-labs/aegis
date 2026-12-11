@@ -34,7 +34,7 @@ for (const prefix of ["/scans", "/scopes", "/snapshots"]) {
       return jsonError("Sign in required", 401);
     if (
       !["GET", "HEAD"].includes(c.req.method) &&
-      c.req.header("Origin") !== c.env.AEGIS_ORIGIN
+      (!c.env.AEGIS_ORIGIN || c.req.header("Origin") !== c.env.AEGIS_ORIGIN)
     )
       return jsonError("Same origin required", 403);
     if (

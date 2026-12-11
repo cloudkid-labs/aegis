@@ -251,14 +251,66 @@ describe("inventory acceptance", () => {
   });
 });
 
-it('V10 workspace quota serializes different actors at the 50th commit',async()=>{
-  const id=await root();
+it("V10 workspace quota serializes different actors at the 50th commit", async () => {
+  const id = await root();
   // Existing receipts from other principals consume 49 slots in the sliding window.
-  const now=new Date().toISOString();await db.batch(Array.from({length:49},(_,i)=>db.prepare('INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind('seed'+i,id,'actor'+i,'k','h','aegis-observations-v1','test','r',now,now,'2999-01-01',0,0,'complete')));
-  const race=await Promise.all([upload(id,'workspace1'),upload(id,'workspace2')]);expect(race.map(r=>r.status).sort()).toEqual([201,429]);
+  const now = new Date().toISOString();
+  await db.batch(
+    Array.from({ length: 49 }, (_, i) =>
+      db
+        .prepare("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(
+          "seed" + i,
+          id,
+          "actor" + i,
+          "k",
+          "h",
+          "aegis-observations-v1",
+          "test",
+          "r",
+          now,
+          now,
+          "2999-01-01",
+          0,
+          0,
+          "complete",
+        ),
+    ),
+  );
+  const race = await Promise.all([
+    upload(id, "workspace1"),
+    upload(id, "workspace2"),
+  ]);
+  expect(race.map((r) => r.status).sort()).toEqual([201, 429]);
 });
-it('V13 read-only fallback denies writes and never exposes legacy raw fields',async()=>{
-  const id='0'.repeat(32),now=new Date().toISOString();await db.prepare('INSERT INTO scans(id,target,phase,status,created_at,updated_at,error) VALUES(?,?,?,?,?,?,?)').bind(id,'https://user:SECRET@example.com','explore','running',now,now,'SECRET').run();
-  const result=await request('scans/'+id);expect(result.status).toBe(200);expect(await result.text()).not.toContain('SECRET');expect((await request('scans/'+id+'/retry','POST')).status).toBe(410);
-  const worker=(await import('../index')).default;const r=await worker.fetch(new Request(origin+'/api/scopes',{method:'POST',headers:{origin,cookie}}),{...e,WRITES_DISABLED:'true'});expect(r.status).toBe(503);
+it("V13 read-only fallback denies writes and never exposes legacy raw fields", async () => {
+  const id = "0".repeat(32),
+    now = new Date().toISOString();
+  await db
+    .prepare(
+      "INSERT INTO scans(id,target,phase,status,created_at,updated_at,error) VALUES(?,?,?,?,?,?,?)",
+    )
+    .bind(
+      id,
+      "https://user:SECRET@example.com",
+      "explore",
+      "running",
+      now,
+      now,
+      "SECRET",
+    )
+    .run();
+  const result = await request("scans/" + id);
+  expect(result.status).toBe(200);
+  expect(await result.text()).not.toContain("SECRET");
+  expect((await request("scans/" + id + "/retry", "POST")).status).toBe(410);
+  const worker = (await import("../index")).default;
+  const r = await worker.fetch(
+    new Request(origin + "/api/scopes", {
+      method: "POST",
+      headers: { origin, cookie },
+    }),
+    { ...e, WRITES_DISABLED: "true" },
+  );
+  expect(r.status).toBe(503);
 });

@@ -175,11 +175,20 @@ export async function project(
       for (const item of results) {
         const r = object(item);
         const message = object(r.message);
-        requireInput(['text','markdown','id'].some(k=>typeof message[k]==='string') && ['text','markdown','id'].every(k=>message[k]===undefined||typeof message[k]==='string'), 'Invalid SARIF message');
+        requireInput(
+          ["text", "markdown", "id"].some(
+            (k) => typeof message[k] === "string",
+          ) &&
+            ["text", "markdown", "id"].every(
+              (k) => message[k] === undefined || typeof message[k] === "string",
+            ),
+          "Invalid SARIF message",
+        );
         const rule = r.ruleId === undefined ? null : identifier(r.ruleId),
           level = r.level === undefined ? "warning" : r.level;
         requireInput(
-          typeof level === "string" && ["none", "note", "warning", "error"].includes(level),
+          typeof level === "string" &&
+            ["none", "note", "warning", "error"].includes(level),
           "Invalid SARIF level",
         );
         const locs = r.locations === undefined ? [] : r.locations;
@@ -220,7 +229,7 @@ export async function project(
             excluded++;
             continue;
           }
-          url.hostname = url.hostname.replace(/\.$/, '');
+          url.hostname = url.hostname.replace(/\.$/, "");
           const names = [...url.searchParams.keys()],
             parameter =
               names.length === 1 && /^[A-Za-z][\w-]{0,63}$/.test(names[0]!)

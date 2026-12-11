@@ -23,25 +23,6 @@ const wrangler = (args) =>
   });
 let server, browser;
 try {
-  wrangler([
-    "d1",
-    "migrations",
-    "apply",
-    "AEGIS_DB",
-    "--local",
-    "--persist-to",
-    dir,
-  ]);
-  wrangler([
-    "d1",
-    "execute",
-    "AEGIS_DB",
-    "--local",
-    "--persist-to",
-    dir,
-    "--command",
-    `INSERT INTO sessions VALUES('${hash}','test@example.com',${Date.now()},${Date.now() + 600000})`,
-  ]);
   const config = join(dir, "wrangler.json");
   writeFileSync(
     config,
@@ -57,8 +38,9 @@ try {
       d1_databases: [
         {
           binding: "AEGIS_DB",
+          migrations_dir: resolve("migrations"),
           database_name: "aegis",
-          database_id: "6b403b3e-ed8b-4f39-981b-94deee18698d",
+          database_id: "00000000-0000-4000-8000-000000000001",
         },
       ],
       vars: {
@@ -69,6 +51,29 @@ try {
       },
     }),
   );
+  wrangler([
+    "d1",
+    "migrations",
+    "apply",
+    "AEGIS_DB",
+    "--config",
+    config,
+    "--local",
+    "--persist-to",
+    dir,
+  ]);
+  wrangler([
+    "d1",
+    "execute",
+    "AEGIS_DB",
+    "--config",
+    config,
+    "--local",
+    "--persist-to",
+    dir,
+    "--command",
+    `INSERT INTO sessions VALUES('${hash}','test@example.com',${Date.now()},${Date.now() + 600000})`,
+  ]);
   server = spawn(
     process.execPath,
     [
@@ -137,13 +142,11 @@ try {
   const source = { name: "fixture", reference: "cert-01" },
     observedAt = "2026-12-11T10:00:00Z";
   async function upload(body) {
-    await p
-      .getByLabel("JSON envelope")
-      .setInputFiles({
-        name: "import.json",
-        mimeType: "application/json",
-        buffer: Buffer.from(JSON.stringify(body)),
-      });
+    await p.getByLabel("JSON envelope").setInputFiles({
+      name: "import.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(body)),
+    });
     await p
       .getByRole("button", { name: "Import observations", exact: true })
       .click();
