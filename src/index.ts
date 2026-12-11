@@ -3,27 +3,65 @@
 // build in ./dist, bound as ASSETS. See astro.config.mjs for why there is no
 // Cloudflare adapter and src/security-headers.ts for the headers stamped on
 // every response, static ones included.
+import { purge } from "./inventory/store";
 import { Hono } from "hono";
 import type { Env } from "./env";
-import { handleGoogleCallback, handleGoogleStart, handleLogout, handleMe } from "./google-oidc";
+import {
+  handleGoogleCallback,
+  handleGoogleStart,
+  handleLogout,
+  handleMe,
+} from "./google-oidc";
 import { json, jsonError } from "./http";
-import { d1ScanStore } from "./scan-store";
+
 import { withSecurityHeaders } from "./security-headers";
-import { createApiApp } from "./server/api";
+import { api } from "./server/api";
 import { d1SessionStore } from "./session-store";
 
 export { ScanCoordinator } from "./scan-coordinator";
 
 const app = new Hono<{ Bindings: Env }>({ strict: false });
 app.get("/api/health", () => json({ ok: true }));
-app.route("/api", createApiApp((c) => d1ScanStore(c.env.AEGIS_DB)));
+app.get("/api/ready", async (c) => {
+  try {
+    const schema = await c.env.AEGIS_DB.prepare(
+      "SELECT name FROM d1_migrations WHERE name='0005_inventory.sql'",
+    ).first();
+    if (!schema) return jsonError("Inventory migration missing", 503);
+    const t = new Date().toISOString();
+    const lag = await c.env.AEGIS_DB.prepare(
+      "SELECT EXISTS(SELECT 1 FROM snapshots WHERE expiresAt<=?) OR EXISTS(SELECT 1 FROM inventory_events WHERE expiresAt<=?) AS lag",
+    )
+      .bind(t, t)
+      .first<{ lag: number }>();
+    return c.json({
+      ready: true,
+      revision: c.env.RELEASE_REVISION,
+      schema: 5,
+      retentionLag: !!lag?.lag,
+    });
+  } catch {
+    return jsonError("Inventory schema unavailable", 503);
+  }
+});
+app.route("/api", api);
 
 // Google sign-in. Outside the operator gate: these establish or report the
 // session itself. /auth/me is public so the shell can render sign-in state.
 app.get("/auth/google/start", (c) => handleGoogleStart(c.req.raw, c.env));
-app.get("/auth/google/callback", (c) => handleGoogleCallback(c.req.raw, c.env, d1SessionStore(c.env.AEGIS_DB)));
-app.get("/auth/logout", (c) => handleLogout(c.req.raw, d1SessionStore(c.env.AEGIS_DB)));
-app.get("/auth/me", (c) => handleMe(c.req.raw, d1SessionStore(c.env.AEGIS_DB)));
+app.get("/auth/google/callback", (c) =>
+  handleGoogleCallback(c.req.raw, c.env, d1SessionStore(c.env.AEGIS_DB)),
+);
+app.get("/auth/logout", (c) =>
+  handleLogout(c.req.raw, d1SessionStore(c.env.AEGIS_DB)),
+);
+app.get("/auth/me", (c) =>
+  handleMe(
+    c.req.raw,
+    d1SessionStore(c.env.AEGIS_DB),
+    c.env.AEGIS_ALLOWED_EMAILS,
+  ),
+);
 
 app.notFound(() => jsonError("Not found", 404));
 
@@ -41,11 +79,21 @@ export function isAppRoute(pathname: string): boolean {
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  async scheduled(_event: ScheduledController, env: Env) {
+    if (env.PURGE_APPROVED === "true") await purge(env.AEGIS_DB);
+  },
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx?: ExecutionContext,
+  ): Promise<Response> {
     const { pathname } = new URL(request.url);
     const response = isAppRoute(pathname)
       ? await app.fetch(request, env, ctx)
       : await env.ASSETS.fetch(request);
-    return withSecurityHeaders(response);
+    const secured = withSecurityHeaders(response);
+    if (isAppRoute(pathname))
+      secured.headers.set("cache-control", "private, no-store");
+    return secured;
   },
 } satisfies ExportedHandler<Env>;

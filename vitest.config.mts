@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config";
-import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 
 /**
  * Two projects, deliberately — same split as cloudkid-link's live-meetings
@@ -28,11 +28,8 @@ export default defineConfig({
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
               bindings: {
+                AEGIS_ROOTS: "example.com",
                 TEST_MIGRATIONS: await readD1Migrations("./migrations"),
-                AEGIS_API_KEY: "test-api-key",
-                EXECUTOR_TOKEN: "test-executor-token",
-                CALLBACK_SECRET: "test-callback-secret",
-                GITHUB_TOKEN: "test-github-token",
                 AEGIS_ORIGIN: "https://aegis.test",
                 GOOGLE_CLIENT_ID: "test-client-id",
                 GOOGLE_CLIENT_SECRET: "test-client-secret",

@@ -157,7 +157,7 @@ describe("handleLogout", () => {
 
 describe("handleMe", () => {
   it("reports signed-out without a cookie", async () => {
-    const res = await handleMe(new Request("https://aegis.test/auth/me"), memorySessionStore());
+    const res = await handleMe(new Request("https://aegis.test/auth/me"), memorySessionStore(), env.AEGIS_ALLOWED_EMAILS);
     expect(await res.json()).toEqual({ authenticated: false });
   });
   it("reports the signed-in email", async () => {
@@ -166,7 +166,7 @@ describe("handleMe", () => {
     const now = Date.now();
     await store.create(await sha256Hex(token), "operator@example.com", now, now + 100_000);
     const req = new Request("https://aegis.test/auth/me", { headers: { cookie: `${SESSION_COOKIE}=${token}` } });
-    expect(await handleMe(req, store).then((r) => r.json())).toEqual({ authenticated: true, email: "operator@example.com" });
+    expect(await handleMe(req, store, env.AEGIS_ALLOWED_EMAILS).then((r) => r.json())).toEqual({ authenticated: true, email: "operator@example.com" });
     expect(await currentSession(req, store)).not.toBeNull();
   });
 });
