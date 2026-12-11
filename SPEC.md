@@ -70,7 +70,7 @@ Finish checklist: first run offers **Open sample** and **Import observations**; 
 
 id|status|task|cites
 ---|---|---|---
-T1|.|Contain legacy launch and remove misleading UI; direct API negative tests; owner confirms runner/log inventory before release.|I.legacy,V1,V2,V9,V11
+T1|x|Contain legacy launch and remove misleading UI; direct API negative tests; owner confirms runner/log inventory before release.|I.legacy,V1,V2,V9,V11
 T2|.|Fix identity recheck, no-store and same-origin write gate; keep named actors. Upgrade/triage dependencies, pin CI and verify staging readiness contract.|I.read,I.triage,V3,V12,V13
 T3|.|Build local golden sample and additive D1 scopes/snapshots/observations/findings; rehearsal proves legacy reads and contained rollback.|I.scope,I.snapshot,I.ui,V6,V8,V13
 T4|.|Ship bounded offline observation/SARIF import; move write sequencing into publishSnapshot; real D1 fault, quota and concurrency cases.|I.import,I.publish,V2,V4,V5,V6,V7,V10

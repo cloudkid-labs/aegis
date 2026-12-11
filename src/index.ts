@@ -7,23 +7,23 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import { handleGoogleCallback, handleGoogleStart, handleLogout, handleMe } from "./google-oidc";
 import { json, jsonError } from "./http";
-import { d1ScanStore } from "./scan-store";
+
 import { withSecurityHeaders } from "./security-headers";
-import { createApiApp } from "./server/api";
+import { api } from "./server/api";
 import { d1SessionStore } from "./session-store";
 
 export { ScanCoordinator } from "./scan-coordinator";
 
 const app = new Hono<{ Bindings: Env }>({ strict: false });
 app.get("/api/health", () => json({ ok: true }));
-app.route("/api", createApiApp((c) => d1ScanStore(c.env.AEGIS_DB)));
+app.route("/api", api);
 
 // Google sign-in. Outside the operator gate: these establish or report the
 // session itself. /auth/me is public so the shell can render sign-in state.
 app.get("/auth/google/start", (c) => handleGoogleStart(c.req.raw, c.env));
 app.get("/auth/google/callback", (c) => handleGoogleCallback(c.req.raw, c.env, d1SessionStore(c.env.AEGIS_DB)));
 app.get("/auth/logout", (c) => handleLogout(c.req.raw, d1SessionStore(c.env.AEGIS_DB)));
-app.get("/auth/me", (c) => handleMe(c.req.raw, d1SessionStore(c.env.AEGIS_DB)));
+app.get("/auth/me", (c) => handleMe(c.req.raw, d1SessionStore(c.env.AEGIS_DB), c.env.AEGIS_ALLOWED_EMAILS));
 
 app.notFound(() => jsonError("Not found", 404));
 
@@ -46,6 +46,8 @@ export default {
     const response = isAppRoute(pathname)
       ? await app.fetch(request, env, ctx)
       : await env.ASSETS.fetch(request);
-    return withSecurityHeaders(response);
+    const secured = withSecurityHeaders(response);
+    if (isAppRoute(pathname)) secured.headers.set("cache-control", "private, no-store");
+    return secured;
   },
 } satisfies ExportedHandler<Env>;

@@ -205,7 +205,7 @@ export async function handleGoogleCallback(
 
   const clearFlow = oauthCookie("", 0);
   const failed = (reason: string) => {
-    console.warn("google-oidc: sign-in failed: " + reason);
+    console.warn("google-oidc: sign-in failed");
     return redirect(`${HOME}?signin=failed`, [clearFlow]);
   };
 
@@ -253,7 +253,7 @@ export async function handleLogout(request: Request, store: SessionStore): Promi
 }
 
 /** GET /auth/me — public sign-in state for the dashboard shell. */
-export async function handleMe(request: Request, store: SessionStore): Promise<Response> {
+export async function handleMe(request: Request, store: SessionStore, allowlist: string): Promise<Response> {
   const session = await currentSession(request, store);
-  return json(session ? { authenticated: true, email: session.email } : { authenticated: false });
+  return json(session && isAllowedEmail(session.email, parseAllowlist(allowlist)) ? { authenticated: true, email: session.email } : { authenticated: false });
 }
