@@ -87,3 +87,64 @@ describe("V4 byte and shape limits", () => {
     ).toBe("unavailable");
   });
 });
+
+const makeImport = (...uris: string[]) => ({
+  format: "sarif-2.1.0",
+  source: { name: "fixture", reference: "r1" },
+  observedAt: "2026-12-11T10:00:00Z",
+  log: {
+    version: "2.1.0",
+    runs: [
+      {
+        tool: { driver: { name: "fixture" } },
+        results: [
+          {
+            ruleId: "missing-header",
+            message: { text: "fixture" },
+            locations: uris.map((uri) => ({
+              physicalLocation: { artifactLocation: { uri } },
+            })),
+          },
+        ],
+      },
+    ],
+  },
+});
+
+describe("SARIF location identity", () => {
+  it("does not merge distinct redacted paths, even after URL normalisation", async () => {
+    const { findings } = await project(
+      makeImport(
+        "https://example.com/PRIVATE-ONE",
+        "https://example.com/PRIVATE-TWO/..",
+        "https://example.com/?",
+      ),
+      scope,
+      "first",
+    );
+    expect(findings).toHaveLength(3);
+    expect(
+      findings.every(
+        (f) => f.uncertain && f.location === "https://example.com/",
+      ),
+    ).toBe(true);
+    expect(new Set(findings.map((f) => f.fingerprint)).size).toBe(3);
+  });
+
+  it("keeps a stable fingerprint for an unambiguous root", async () => {
+    const first = await project(
+      makeImport("https://Example.COM"),
+      scope,
+      "first",
+    );
+    const second = await project(
+      makeImport("https://example.com/"),
+      scope,
+      "second",
+    );
+    expect(first.findings[0]?.uncertain).toBe(false);
+    expect(first.findings[0]?.fingerprint).toBe(
+      second.findings[0]?.fingerprint,
+    );
+  });
+});

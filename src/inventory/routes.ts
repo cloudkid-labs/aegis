@@ -19,13 +19,17 @@ import {
 export const inventory = new Hono<Api>({ strict: false });
 const now = () => new Date().toISOString();
 const states = ["unreviewed", "needs-review", "accepted", "dismissed"];
-function page(url: string, context: string) {
-  const q = new URL(url).searchParams;
+function pageSize(q: URLSearchParams) {
   const limit = Number(q.get("limit") ?? 50);
   requireInput(
     Number.isInteger(limit) && limit >= 1 && limit <= 50,
     "Invalid page size",
   );
+  return limit;
+}
+function page(url: string, context: string) {
+  const q = new URL(url).searchParams;
+  const limit = pageSize(q);
   let offset = 0;
   if (q.has("cursor")) {
     try {
@@ -123,14 +127,40 @@ inventory.post("/scopes/:id/imports", async (c) => {
 });
 inventory.get("/scopes/:id/snapshots", async (c) => {
   const root = await scope(c.env.AEGIS_DB, c.req.param("id")),
-    p = page(c.req.url, root.id);
+    q = new URL(c.req.url).searchParams,
+    limit = pageSize(q);
+  let afterAt = "",
+    afterId = "";
+  if (q.has("cursor")) {
+    try {
+      const [scopeId, at, id] = JSON.parse(atob(q.get("cursor")!));
+      if (
+        scopeId !== root.id ||
+        typeof at !== "string" ||
+        new Date(at).toISOString() !== at ||
+        typeof id !== "string" ||
+        !/^[0-9a-f-]{36}$/.test(id)
+      )
+        throw Error();
+      afterAt = at;
+      afterId = id;
+    } catch {
+      throw new Invalid("Invalid cursor");
+    }
+  }
   const rows = await c.env.AEGIS_DB.prepare(
-    `SELECT ${SNAPSHOT} FROM snapshots WHERE scopeId=? AND expiresAt>? ORDER BY importedAt,id LIMIT ? OFFSET ?`,
+    `SELECT ${SNAPSHOT} FROM snapshots WHERE scopeId=? AND expiresAt>? AND (importedAt,id)>(?,?) ORDER BY importedAt,id LIMIT ?`,
   )
-    .bind(root.id, now(), p.limit, p.offset)
+    .bind(root.id, now(), afterAt, afterId, limit + 1)
     .all<Snapshot>();
+  const items = rows.results.slice(0, limit);
+  const last = items.at(-1);
   return c.json({
-    ...p.result(rows.results.map(summary)),
+    items: items.map(summary),
+    nextCursor:
+      rows.results.length > limit && last
+        ? btoa(JSON.stringify([root.id, last.importedAt, last.id]))
+        : null,
     domain: root.domain,
   });
 });
@@ -221,7 +251,7 @@ inventory.get("/snapshots/:id/sarif", async (c) => {
     rows.push(
       ...(
         await c.env.AEGIS_DB.prepare(
-          "SELECT producer,sourceRuleId,location,severity,fingerprint FROM imported_findings WHERE snapshotId=? ORDER BY ordinal LIMIT 50 OFFSET ?",
+          "SELECT producer,sourceRuleId,location,severity,fingerprint,parameter,uncertain FROM imported_findings WHERE snapshotId=? ORDER BY ordinal LIMIT 50 OFFSET ?",
         )
           .bind(s.id, offset)
           .all<Row>()

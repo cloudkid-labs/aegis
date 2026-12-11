@@ -126,7 +126,7 @@ describe("inventory acceptance", () => {
           {
             physicalLocation: {
               artifactLocation: {
-                uri: "https://user:SECRET-MARKER@example.com/a?q=SECRET-MARKER",
+                uri: "https://user:SECRET-MARKER@example.com/PRIVATE-PATH?q=SECRET-MARKER",
               },
             },
           },
@@ -157,7 +157,8 @@ describe("inventory acceptance", () => {
       items: { fingerprint: string; uncertain: number; location: string }[];
     }>();
     expect(items[0]?.uncertain).toBe(1);
-    expect(items[0]?.location).toBe("https://example.com/a");
+    expect(items[0]?.location).toBe("https://example.com/");
+    expect(JSON.stringify(items)).not.toContain("PRIVATE-PATH");
     const path = `scopes/${id}/findings/${items[0]!.fingerprint}`;
     expect(
       (
@@ -179,11 +180,87 @@ describe("inventory acceptance", () => {
     ).text();
     expect(exported).not.toContain("SECRET-MARKER");
     expect(exported).toContain("full snapshot");
+    expect(exported).not.toContain("PRIVATE-PATH");
+    const replay = await upload(id, "round-trip", {
+      ...sample,
+      format: "sarif-2.1.0",
+      log: JSON.parse(exported),
+    });
+    expect(replay.status).toBe(201);
+    const roundTripId = (await replay.json<{ snapshotId: string }>())
+      .snapshotId;
+    const roundTrip = await (
+      await request(`snapshots/${roundTripId}/findings`)
+    ).json<{
+      items: {
+        fingerprint: string;
+        uncertain: number;
+        location: string;
+        parameter: string;
+      }[];
+    }>();
+    expect(roundTrip.items[0]).toMatchObject({
+      uncertain: 1,
+      location: "https://example.com/",
+      parameter: "q",
+    });
+    expect(roundTrip.items[0]?.fingerprint).not.toBe(items[0]?.fingerprint);
     expect(
       JSON.stringify(
         (await db.prepare("SELECT * FROM imported_findings").all()).results,
       ),
-    ).not.toContain("SECRET-MARKER");
+    ).not.toMatch(/SECRET-MARKER|PRIVATE-PATH/);
+  });
+  it("V10 does not skip a surviving snapshot when the cursor row expires", async () => {
+    const id = await root();
+    for (const key of ["first", "second", "third"]) {
+      expect((await upload(id, key)).status).toBe(201);
+    }
+    await db
+      .prepare(
+        "UPDATE snapshots SET importedAt='2026-01-01T00:00:00.000Z' WHERE scopeId=?",
+      )
+      .bind(id)
+      .run();
+    const list = `scopes/${id}/snapshots`;
+    type Page = { items: { id: string }[]; nextCursor: string | null };
+    const baseline = await (await request(list)).json<Page>();
+    const first = await (await request(list + "?limit=1")).json<Page>();
+    expect(first.items).toEqual(baseline.items.slice(0, 1));
+    expect(first.nextCursor).toBeTruthy();
+    await db
+      .prepare("UPDATE snapshots SET expiresAt='2000-01-01' WHERE id=?")
+      .bind(first.items[0]!.id)
+      .run();
+    const cursor = encodeURIComponent(first.nextCursor!);
+    const next = await (
+      await request(list + "?limit=2&cursor=" + cursor)
+    ).json<Page>();
+    expect(next.items).toEqual(baseline.items.slice(1));
+    expect(next.nextCursor).toBeNull();
+    expect((await request(list + "?cursor=invalid")).status).toBe(400);
+  });
+  it("rejects impossible calendar dates without publishing a snapshot", async () => {
+    const id = await root();
+    expect(
+      (
+        await upload(id, "invalid-date", {
+          ...sample,
+          observedAt: "2026-02-30T10:00:00Z",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await upload(id, "valid-date", {
+          ...sample,
+          observedAt: "2024-02-29T23:59:59-02:00",
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      await db.prepare("SELECT count(*) AS n FROM snapshots").first("n"),
+    ).toBe(1);
   });
   it("V10 traverses 2000 records, no gaps; quota races do not charge replays", async () => {
     const id = await root(),

@@ -193,7 +193,9 @@ try {
               locations: [
                 {
                   physicalLocation: {
-                    artifactLocation: { uri: "https://example.com/" },
+                    artifactLocation: {
+                      uri: "https://example.com/PRIVATE-PATH?q=SECRET-MARKER",
+                    },
                   },
                 },
               ],
@@ -212,9 +214,13 @@ try {
   const wait = p.waitForEvent("download");
   await p.getByText("Download full snapshot SARIF").click();
   const bytes = readFileSync(await (await wait).path(), "utf8");
-  assert.ok(!bytes.includes("SECRET-MARKER"));
+  assert.doesNotMatch(bytes, /SECRET-MARKER|PRIVATE-PATH/);
   const log = JSON.parse(bytes);
   assert.equal(log.runs[0].results[0].ruleId, "missing-header");
+  assert.deepEqual(log.runs[0].results[0].properties, {
+    "aegis/uncertain": true,
+    "aegis/parameter": "q",
+  });
   assert.equal(log.runs[0].properties.exportScope, "full snapshot");
   const file = join(dir, "report.json");
   writeFileSync(file, bytes);

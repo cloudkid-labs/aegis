@@ -149,6 +149,8 @@ export function sarif(
     location: string;
     severity: string;
     fingerprint: string;
+    parameter: string | null;
+    uncertain: number;
   }[],
 ) {
   return {
@@ -177,6 +179,10 @@ export function sarif(
           locations: [
             { physicalLocation: { artifactLocation: { uri: f.location } } },
           ],
+          properties: {
+            "aegis/uncertain": Boolean(f.uncertain),
+            ...(f.parameter ? { "aegis/parameter": f.parameter } : {}),
+          },
           partialFingerprints: { "aegis/v1": f.fingerprint },
         })),
     })),

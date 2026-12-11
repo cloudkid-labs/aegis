@@ -119,10 +119,12 @@ export async function project(
   const ts = body.observedAt;
   requireInput(
     typeof ts === "string" &&
-      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(
+      /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(
         ts,
       ) &&
-      Number.isFinite(Date.parse(ts)),
+      Number.isFinite(Date.parse(ts)) &&
+      new Date(ts.slice(0, 10) + "T00:00:00Z").toJSON()?.slice(0, 10) ===
+        ts.slice(0, 10),
     "Invalid observation timestamp",
   );
   const inside = (host: string) =>
@@ -191,6 +193,8 @@ export async function project(
             ["none", "note", "warning", "error"].includes(level),
           "Invalid SARIF level",
         );
+        const props = r.properties === undefined ? {} : object(r.properties);
+        const exportedParameter = props["aegis/parameter"];
         const locs = r.locations === undefined ? [] : r.locations;
         requireInput(Array.isArray(locs), "Invalid locations");
         if (!locs.length) {
@@ -230,15 +234,26 @@ export async function project(
             continue;
           }
           url.hostname = url.hostname.replace(/\.$/, "");
-          const names = [...url.searchParams.keys()],
-            parameter =
-              names.length === 1 && /^[A-Za-z][\w-]{0,63}$/.test(names[0]!)
-                ? names[0]!
+          const names = [...url.searchParams.keys()];
+          const candidate =
+            names.length === 0
+              ? exportedParameter
+              : names.length === 1
+                ? names[0]
                 : null;
-          const location = url.origin + url.pathname,
+          const parameter =
+            typeof candidate === "string" &&
+            /^[A-Za-z][\w-]{0,63}$/.test(candidate)
+              ? candidate
+              : null;
+          // Any non-root path can contain private data; do not store or correlate it.
+          const location = url.origin + "/",
             uncertain =
               !rule ||
-              !!(url.search || url.hash || url.username || url.password);
+              props["aegis/uncertain"] === true ||
+              parameter !== null ||
+              url.pathname !== "/" ||
+              !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(uri);
           const f = {
             producer,
             sourceRuleId: rule,
