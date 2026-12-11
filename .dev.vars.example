@@ -2,3 +2,5 @@ GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-client-secret
 AEGIS_ALLOWED_EMAILS=you@example.com
 AEGIS_ROOTS=example.com
+AEGIS_ORIGIN=http://127.0.0.1:8787
+# PURGE_APPROVED=true only after explicit retention approval

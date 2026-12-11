@@ -1,101 +1,40 @@
 # Aegis
 
-OSS reconnaissance and penetration testing platform on Cloudflare Workers.
+Offline inventory for an asset-owner team. Enroll an approved domain, import public-source observations or an existing SARIF 2.1.0 report, compare collections and review findings. No probes, public-provider calls, external executor, or evidence replay. **Open sample** works without credentials. No sample rows enter your workspace.
 
-**Zero custom attack rules** — orchestrates [ProjectDiscovery](https://docs.projectdiscovery.io/opensource) tools and OWASP ZAP via GitHub Actions, normalizes output, and presents results in a dashboard.
+## Local development
 
-## Phases
+Node 24, Yarn Classic, Python 3 with `jsonschema` (browser validation only):
 
-| Phase | Status | Description |
-|-------|--------|-------------|
-| **Explore** | Phase 1 (MVP) | Passive recon: subfinder, dnsx, httpx, katana (+ optional naabu, alterx) |
-| **Invasion** | Phase 2 (MVP) | Active attacks: nuclei, ZAP baseline + opt-in full scan. Findings table with replayable request/response proof, SARIF export, chained from Explore with per-scan authorization. |
-| **Reporting** | Phase 3 | Scan diff, reports, tool registry UI, retention, Agent37 executor |
-
-## Architecture
-
-- **Astro + Hono Worker** — static dashboard built by Astro to `./dist` and served through the `ASSETS` binding; `/api/*` and `/auth/*` are answered by Hono in `src/index.ts`
-- **Google sign-in** — OIDC code flow + PKCE; a verified email must be on `AEGIS_ALLOWED_EMAILS` (deny-by-default). Sessions are SHA-256 hashes in D1, cookie `__Host-aegis_session`.
-- **Durable Object** — per-scan timeout alarm + single-use callback tokens
-- **D1** — scans, assets, findings, events, sessions
-- **R2** — raw tool output, SARIF reports
-- **GitHub Actions** — runs tool containers (unlimited minutes, public repo)
-- **Tool Registry** — `tools.json` config. Add a tool = add an entry; the executor (`scripts/run-scan.mjs`) reads it, so no workflow edit is needed.
-
-## Quick Start
-
-```bash
-yarn install
-cp .dev.vars.example .dev.vars   # fill in secrets
-yarn dev                         # Astro dev server (dashboard shell only)
-yarn build && npx wrangler dev   # full stack: Hono API + built dashboard
-yarn test                        # vitest (node + workers projects)
-npx tsc --noEmit                 # typecheck
+```sh
+yarn install --frozen-lockfile
+yarn build
+yarn wrangler d1 migrations apply AEGIS_DB --local
+yarn wrangler dev --local
 ```
 
-## Deploy (owner)
+Copy `.dev.vars.example` to `.dev.vars` for an authenticated local workspace; set `AEGIS_ORIGIN` to the exact origin, register its Google callback, enroll only verified team emails and configure `AEGIS_ROOTS` (exact approved roots, empty denies enrollment). For local dev use loopback bindings/routes only; the fixture in `scripts/browser-test.mjs` shows an isolated config. No bearer API keys. The session allowlist is evaluated on each request. Logs must not include headers, query strings or upload bodies.
 
-```bash
-npx wrangler d1 create aegis              # copy database_id into wrangler.jsonc
-npx wrangler r2 bucket create aegis-artifacts
-npx wrangler secret put AEGIS_API_KEY
-npx wrangler secret put EXECUTOR_TOKEN
-npx wrangler secret put CALLBACK_SECRET
-npx wrangler secret put GITHUB_TOKEN      # PAT: repo + actions write
-npx wrangler secret put GOOGLE_CLIENT_SECRET
-# In wrangler.jsonc vars: GOOGLE_CLIENT_ID (OAuth client id) and
-# AEGIS_ALLOWED_EMAILS (comma-separated operator emails). Empty allowlist = locked.
-# Google OAuth client: authorized redirect URI https://aegis.cloudkid.link/auth/google/callback
-npx wrangler d1 migrations apply AEGIS_DB --remote
-yarn deploy
+## Import and review
+
+Select a domain, then choose a JSON file. Build the envelope as shown under **Accepted file format**. SARIF envelopes have `format: "sarif-2.1.0"`, `source`, timezone-qualified `observedAt`, and `log` instead of `records`. Use inert identifiers for sources/references; do not put secrets in identifiers or paths. Messages and captures are discarded. Only in-scope HTTP(S) locations are projected; query values and credentials never enter storage. Coverage describes the file, not the domain. A missing record is not proof of remediation. Details: [interfaces and limits](SPEC.md).
+
+## Verification
+
+```sh
+yarn tsc --noEmit && yarn test
+yarn test:migration
+yarn playwright install --with-deps --only-shell chromium
+yarn test:browser
+yarn wrangler deploy --dry-run
+node scripts/audit-gate.mjs
 ```
 
-## API
+Browser gate builds on `yarn build`, seeds a temporary **local** D1, imports two collections and SARIF, triages via keyboard, validates the downloaded file against the [OASIS schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json), and rejects external browser requests. Guarded CI runs on PRs; no automatic deploy on merge. The six moderate dependency audit paths map to `css-what` in Astro's build-time SVGO dependency (not used to parse uploads or bundled in the Worker). Exceptions: GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff. Owner: Aegis maintainers. Expires 2027-01-11; revisit when upstream SVGO upgrades. No unreviewed high/critical permitted.
 
-Operator routes under `/api/*` accept EITHER a dashboard login session (cookie)
-OR `Authorization: Bearer <AEGIS_API_KEY>` for headless automation:
+## Rollout and rollback — owner approval required
 
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/api/scans` | Create scan — explore: `{target, phase, options}`; invasion: `{phase, parentScanId, targets, tools, options, authorization}` |
-| GET | `/api/scans` | List scans (history) |
-| GET | `/api/scans/:id` | Scan detail + events |
-| GET | `/api/scans/:id/assets` | Discovered assets |
-| GET | `/api/scans/:id/findings` | Findings, severity-sorted |
-| GET | `/api/scans/:id/invasion-preview` | Invasion target selection (kept + excluded with reasons) |
-| GET | `/api/scans/:id/sarif` | SARIF 2.1.0 export of the scan's findings |
-| POST | `/api/scans/:id/cancel` | Cancel running scan |
-| POST | `/api/scans/:id/retry` | Re-run a failed/cancelled scan as a new linked scan |
-
-Executor callback (own token): `POST /api/executors/callback/:scanId`
-
-Sign-in (no auth required): `GET /auth/google/start`, `GET /auth/google/callback`,
-`GET /auth/logout` (same-site only), `GET /auth/me` (public sign-in state).
-
-## Tool Registry
-
-`tools.json` defines each tool: name, phase, Docker image, args template, output format, normalizer key.
-
-Templates: `{{target}}` (full URL), `{{host}}` (hostname), `{{hosts}}` (host list file), `{{urls}}` (invasion URL list), `{{depth}}` (crawl depth), `{{severity}}` (nuclei).
-
-Tools with `"default": false` (naabu, alterx, zap-full) only run when explicitly selected in the dashboard.
-
-## Proof without harm
-
-Findings aim to *prove* what they claim without exploiting anything:
-
-- nuclei runs with `-include-rr`, so each finding stores the exact request/response exchange as JSON `proof`; `replayable: true` only when both sides were captured. ZAP instances carry `replayable: false` — they are reported observations, never a captured exchange.
-- nuclei also runs with `-exclude-tags dos,intrusive`: destructive template classes never run, even when the operator selects nuclei.
-- Proof bodies are capped in the normalizer; the raw R2 artifact keeps the full exchange, clipped in the executor only when the callback budget would otherwise drop whole findings.
-
-## Tests
-
-Two vitest projects:
-- **node** — fast fakes (memory store, mock fetch)
-- **workers** — workerd + real D1/R2/DO bindings, and the real Astro build in `./dist` through the `ASSETS` binding (built on demand when absent)
-
-The scan-store contract runs in both. A fake that drifts from D1 fails the workers project.
-
-## License
-
-Proprietary — CK Labs.
+1. Keep GitHub scan workflows disabled; verify outstanding jobs in GitHub. A legacy scan's stored status is not a remote stop signal. Review old logs and inventory D1/R2 and credentials with the owner; rotate separately if required. This release never reads raw legacy artifacts or alters historical tables.
+2. Prepare separate staging bindings, allowlisted roots and operator; export and validate a backup. Ship the contained revision **before** the additive inventory migration. Roll back to a contained reader only, never to the original executor. `WRITES_DISABLED=true` pauses new inventory writes without undoing the migration. No destructive down migration.
+3. Apply migrations on approved staging, deploy with `RELEASE_REVISION` set to the exact commit, then run `node scripts/verify-ready.mjs HTTPS_STAGING_ORIGIN GIT_SHA`. A 403, stale SHA, missing migration or retention lag fails verification. No public provider integration or production deployment enabled by this PR.
+4. New snapshots are hidden after 90 days; minimal mutation events age out after 180. Bounded hourly purge of **new tables only** requires explicit `PURGE_APPROVED=true`. `/api/ready` reports pending expired rows independently of cron; investigate lag and keep cleanup disabled until retention and backup policy approved. Legacy deletion requires a separate decision.

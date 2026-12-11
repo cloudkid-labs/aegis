@@ -1,4 +1,7 @@
 ---
 import '../styles/aegis.css';
 ---
-<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Aegis · Evidence inventory</title></head><body><main><h1>Aegis</h1><p>Offline evidence inventory. Legacy scanning is retired.</p><a href="/auth/google/start">Sign in with Google</a></main></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="theme-color" content="#10131a"/><title>Aegis · Evidence inventory</title></head>
+<body><a class="skip-link" href="#main">Skip to inventory</a><header><h1>Aegis</h1><nav aria-label="Workspace"><a href="/">Inventory</a> · <a href="/?sample=1">Open sample</a> · <a id="session" href="/auth/google/start">Sign in</a></nav></header>
+<main id="main"><section><p>Asset-owner workspace · Passive OSINT</p><h2 id="heading" tabindex="-1">Evidence inventory</h2><p id="notice" role="status" aria-live="polite">Loading workspace…</p><div id="view"></div></section></main><footer>Imported evidence does not establish ownership or reachability.</footer>
+<script>import '../client/inventory.js';</script></body></html>
