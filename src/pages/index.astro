@@ -3,6 +3,12 @@
 // this page is server-rendered from bindings, which is why the output is
 // plain static HTML with no Astro adapter.
 import "../styles/aegis.css";
+import { buildExecutionProviderDisplay } from "../settings";
+
+// Build-time display data only: wrangler.jsonc sets no provider vars today,
+// so the documented defaults render (github-actions, enabled). Nothing here
+// is read at runtime and nothing can dispatch from it.
+const computeDisplay = buildExecutionProviderDisplay({});
 ---
 
 <!doctype html>
@@ -24,7 +30,9 @@ import "../styles/aegis.css";
       </div>
       <nav id="session-nav" aria-label="Account">
         <a id="signin-link" class="button-link" href="/auth/google/start" hidden>Sign in with Google</a>
+        <button id="email-toggle" class="secondary" type="button" aria-expanded="false" aria-controls="session-email" hidden>Show email</button>
         <span id="session-email" hidden></span>
+        <button id="settings-btn" class="secondary" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel">Settings</button>
         <a id="signout-link" class="button-link secondary" href="/auth/logout" hidden>Sign out</a>
       </nav>
     </header>
@@ -280,6 +288,56 @@ import "../styles/aegis.css";
         <p id="invasion-status" role="status"></p>
       </section>
     </main>
+    <section id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+      <div class="settings-head">
+        <h2 id="settings-title">Settings</h2>
+        <button id="settings-close" class="secondary" type="button">Close</button>
+      </div>
+      <div class="settings-field">
+        <label class="field-label" for="setting-contrast">Display contrast</label>
+        <select id="setting-contrast">
+          <option value="standard">Standard</option>
+          <option value="high">High contrast</option>
+        </select>
+      </div>
+      <div class="settings-field">
+        <label class="field-label" for="setting-motion">Motion</label>
+        <select id="setting-motion">
+          <option value="system">System</option>
+          <option value="reduce">Reduce motion</option>
+        </select>
+      </div>
+      <div class="settings-field">
+        <label class="field-label" for="setting-text-size">Text size</label>
+        <select id="setting-text-size">
+          <option value="standard">Standard</option>
+          <option value="large">Large</option>
+        </select>
+      </div>
+      <div class="settings-field">
+        <label class="field-label" for="setting-phase">Default history phase filter</label>
+        <select id="setting-phase">
+          <option value="">All phases</option>
+          <option value="explore">Explore</option>
+          <option value="invasion">Invasion</option>
+        </select>
+      </div>
+      <div class="settings-actions">
+        <button id="settings-reset" type="button">Reset settings</button>
+      </div>
+      <div class="compute-display" aria-label="Compute provider">
+        <h3>Compute</h3>
+        <p class="strip-note">Configured at deploy time. This page shows the build-time description only; it cannot change the provider.</p>
+        <dl class="compute-list">
+          <div><dt>Provider</dt><dd>{computeDisplay.label} ({computeDisplay.provider})</dd></div>
+          <div><dt>Status</dt><dd>{computeDisplay.enabled ? "Enabled" : "Disabled"}</dd></div>
+          <div><dt>Ceilings</dt><dd>{computeDisplay.cpu} CPU · {computeDisplay.memoryMb} MB memory · {computeDisplay.diskGb} GB disk · {computeDisplay.timeoutSeconds}s timeout</dd></div>
+          {computeDisplay.containerImage ? (
+            <div><dt>Container image</dt><dd>{computeDisplay.containerImage}</dd></div>
+          ) : null}
+        </dl>
+      </div>
+    </section>
     <footer>
       <span>Aegis</span>
       <span>OSS recon &amp; pentest</span>
@@ -791,15 +849,174 @@ import "../styles/aegis.css";
         }
       }
 
+      // --- Account email disclosure -------------------------------------
+      // The signed-in email lives only in this closure variable. It reaches
+      // the DOM only while the operator explicitly reveals it, is cleared on
+      // blur / hide / pagehide / sign-out, and is never persisted to storage.
+      let sessionEmail = "";
+      let emailRevealed = false;
+
+      function renderEmailToggle() {
+        const toggle = document.querySelector("#email-toggle");
+        const email = document.querySelector("#session-email");
+        toggle.hidden = !sessionEmail;
+        toggle.textContent = emailRevealed ? "Hide email" : "Show email";
+        toggle.setAttribute("aria-expanded", String(emailRevealed));
+        email.hidden = !emailRevealed;
+        email.textContent = emailRevealed ? sessionEmail : "";
+      }
+      function maskEmail() {
+        if (!emailRevealed) return;
+        emailRevealed = false;
+        renderEmailToggle();
+      }
+      function setSessionEmail(email) {
+        sessionEmail = typeof email === "string" ? email : "";
+        emailRevealed = false;
+        renderEmailToggle();
+      }
+      document.querySelector("#email-toggle").addEventListener("click", () => {
+        if (!sessionEmail) return;
+        emailRevealed = !emailRevealed;
+        renderEmailToggle();
+      });
+      window.addEventListener("blur", maskEmail);
+      window.addEventListener("pagehide", maskEmail);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) maskEmail();
+      });
+
+      // --- Display preferences -------------------------------------------
+      // Single localStorage key; enum values only. Corrupt or unavailable
+      // storage falls back to defaults without throwing.
+      const SETTINGS_KEY = "aegis-settings-v1";
+      const DEFAULT_SETTINGS = { contrast: "standard", motion: "system", textSize: "standard", phase: "" };
+      const SETTING_VALUES = {
+        contrast: ["standard", "high"],
+        motion: ["system", "reduce"],
+        textSize: ["standard", "large"],
+        phase: ["", "explore", "invasion"],
+      };
+      let phaseTouchedByUser = false;
+
+      function loadSettings() {
+        const settings = { ...DEFAULT_SETTINGS };
+        try {
+          const raw = localStorage.getItem(SETTINGS_KEY);
+          if (!raw) return settings;
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            for (const key of Object.keys(DEFAULT_SETTINGS)) {
+              if (SETTING_VALUES[key].includes(parsed[key])) settings[key] = parsed[key];
+            }
+          }
+        } catch {}
+        return settings;
+      }
+      function saveSettings(settings) {
+        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+      }
+      function applySettings(settings, { applyPhase = false } = {}) {
+        const root = document.documentElement;
+        root.dataset.contrast = settings.contrast;
+        root.dataset.motion = settings.motion;
+        root.dataset.textSize = settings.textSize;
+        document.querySelector("#setting-contrast").value = settings.contrast;
+        document.querySelector("#setting-motion").value = settings.motion;
+        document.querySelector("#setting-text-size").value = settings.textSize;
+        document.querySelector("#setting-phase").value = settings.phase;
+        if (applyPhase && !phaseTouchedByUser) {
+          const filter = document.querySelector("#filter-phase");
+          if (filter.value !== settings.phase) filter.value = settings.phase;
+        }
+      }
+      let currentSettings = loadSettings();
+      applySettings(currentSettings, { applyPhase: true });
+
+      function onSettingsChange() {
+        currentSettings = {
+          contrast: document.querySelector("#setting-contrast").value,
+          motion: document.querySelector("#setting-motion").value,
+          textSize: document.querySelector("#setting-text-size").value,
+          phase: document.querySelector("#setting-phase").value,
+        };
+        saveSettings(currentSettings);
+        applySettings(currentSettings, { applyPhase: true });
+      }
+      for (const id of ["#setting-contrast", "#setting-motion", "#setting-text-size", "#setting-phase"]) {
+        document.querySelector(id).addEventListener("change", onSettingsChange);
+      }
+      document.querySelector("#filter-phase").addEventListener("change", () => { phaseTouchedByUser = true; });
+      document.querySelector("#settings-reset").addEventListener("click", () => {
+        currentSettings = { ...DEFAULT_SETTINGS };
+        saveSettings(currentSettings);
+        phaseTouchedByUser = false;
+        applySettings(currentSettings, { applyPhase: true });
+        loadScans(true);
+      });
+
+      // --- Settings dialog -----------------------------------------------
+      const settingsPanel = document.querySelector("#settings-panel");
+      const settingsBtn = document.querySelector("#settings-btn");
+      function openSettings() {
+        settingsPanel.hidden = false;
+        settingsBtn.setAttribute("aria-expanded", "true");
+        document.querySelector("#setting-contrast").focus();
+      }
+      function closeSettings() {
+        settingsPanel.hidden = true;
+        settingsBtn.setAttribute("aria-expanded", "false");
+        settingsBtn.focus();
+      }
+      settingsBtn.addEventListener("click", () => {
+        if (settingsPanel.hidden) openSettings();
+        else closeSettings();
+      });
+      document.querySelector("#settings-close").addEventListener("click", closeSettings);
+      settingsPanel.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeSettings();
+          return;
+        }
+        if (event.key !== "Tab") return;
+        const focusable = [...settingsPanel.querySelectorAll("button, select, input, a[href], [tabindex]:not([tabindex='-1'])")]
+          .filter((node) => !node.hidden && !node.disabled);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      });
+
+      // Sign-out is a plain GET link by design (see the Worker route), but a
+      // fetch-based logout removes any race with navigation and lets us
+      // reset the shell locally. The request sends no custom headers, so it
+      // does not depend on Sec-Fetch-* handling beyond what the browser adds.
+      document.querySelector("#signout-link").addEventListener("click", async (event) => {
+        event.preventDefault();
+        try { await fetch("/auth/logout", { credentials: "same-origin" }); } catch {}
+        setSessionEmail("");
+        document.querySelector("#signin-link").hidden = false;
+        document.querySelector("#signin-notice").hidden = false;
+        document.querySelector("#create-section").hidden = true;
+        document.querySelector("#list-section").hidden = true;
+      });
+
       async function bootstrap() {
         let me = { authenticated: false };
         try { me = await api("/auth/me"); } catch {}
         const signedIn = !!me.authenticated;
         document.querySelector("#signin-link").hidden = signedIn;
         document.querySelector("#signout-link").hidden = !signedIn;
-        const email = document.querySelector("#session-email");
-        email.hidden = !signedIn;
-        if (signedIn) email.textContent = me.email || "";
+        // Disclosure only: bootstrap never writes the email into the DOM.
+        setSessionEmail(signedIn ? me.email || "" : "");
+        applySettings(currentSettings, { applyPhase: true });
         document.querySelector("#signin-notice").hidden = signedIn;
         document.querySelector("#create-section").hidden = !signedIn;
         document.querySelector("#list-section").hidden = !signedIn;
@@ -895,6 +1112,7 @@ import "../styles/aegis.css";
         if (!document.querySelector("#list-section").hidden) loadScans();
       }, 5000);
       document.addEventListener("visibilitychange", () => {
+        if (document.hidden) maskEmail();
         if (!document.hidden && !document.querySelector("#list-section").hidden) loadScans();
       });
     </script>
