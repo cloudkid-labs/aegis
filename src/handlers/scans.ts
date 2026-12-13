@@ -483,6 +483,51 @@ export async function handleSarif(_env: Env, store: ScanStore, id: string): Prom
   });
 }
 
+/**
+ * Serves one finding's raw tool artifact from R2, inline. The stored key
+ * is never trusted blindly: it must be exactly this scan's raw prefix
+ * (`scans/<scanId>/raw/<name>`, built from the route's scan id) with a
+ * plain filename — a traversal segment or another scan's prefix reads as
+ * "not found" rather than reaching the bucket. Every refusal is the same
+ * 404 so the answer leaks nothing about which check failed. The body is
+ * never logged; the /api middleware stamps the no-store cache policy.
+ */
+export async function handleRawArtifact(
+  env: Env, store: ScanStore, scanId: string, findingId: string,
+): Promise<Response> {
+  const rec = await store.get(scanId);
+  if (!rec) return jsonError("Scan not found", 404);
+  const finding = (await store.listFindings(scanId)).find((f) => f.id === findingId);
+  if (!finding) return jsonError("Finding not found", 404);
+
+  const rawRef = finding.rawRef;
+  const prefix = `scans/${scanId}/raw/`;
+  const name = rawRef !== null && rawRef.startsWith(prefix) ? rawRef.slice(prefix.length) : "";
+  if (
+    rawRef === null
+    || !/^[A-Za-z0-9._-]+$/.test(name)
+    || name === "."
+    || name === ".."
+    || name.includes("..")
+  ) {
+    return jsonError("Raw artifact not found", 404);
+  }
+
+  const obj = await env.ARTIFACTS.get(rawRef);
+  if (!obj) return jsonError("Raw artifact not found", 404);
+  const body = typeof obj.text === "function"
+    ? await obj.text()
+    : new TextDecoder().decode(await obj.arrayBuffer());
+  return new Response(body, {
+    headers: {
+      "content-type": rawRef.endsWith(".json")
+        ? "application/json; charset=utf-8"
+        : "text/plain; charset=utf-8",
+      "content-disposition": "inline",
+    },
+  });
+}
+
 export async function handleCancelScan(_req: Request, env: Env, store: ScanStore, id: string): Promise<Response> {
   const rec = await store.get(id);
   if (!rec) return jsonError("Scan not found", 404);

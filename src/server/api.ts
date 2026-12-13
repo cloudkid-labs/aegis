@@ -9,7 +9,7 @@ import { isAllowedEmail, parseAllowlist } from "../google-oidc";
 import { handleCallback } from "../handlers/callback";
 import {
   handleAssets, handleCancelScan, handleCreateScan, handleFindings, handleGetScan,
-  handleInvasionPreview, handleListScans, handleRetryScan, handleSarif,
+  handleInvasionPreview, handleListScans, handleRawArtifact, handleRetryScan, handleSarif,
 } from "../handlers/scans";
 import { jsonError, withNoStore } from "../http";
 import type { ScanStore } from "../scan-store";
@@ -33,6 +33,9 @@ export type SessionFactory = (c: ApiContext) => SessionStore;
 /** Same 32-hex scan id the old hand-rolled regex enforced. A path that does
  * not match falls to notFound, so unknown ids still answer "Not found". */
 const SCAN_ID = ":scanId{[0-9a-f]{32}}";
+
+/** Finding ids are sha256 hex (see the invasion normalizers). */
+const FINDING_ID = ":findingId{[0-9a-f]{64}}";
 
 /** Methods that change state. GET/HEAD are reads and keep their semantics. */
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -118,6 +121,12 @@ export function createApiApp(
     handleInvasionPreview(c.env, makeStore(c), c.req.param("scanId")),
   );
   app.get(`/scans/${SCAN_ID}/findings`, (c) => handleFindings(c.env, makeStore(c), c.req.param("scanId")));
+  // The finding's raw tool output, inline. A GET read behind the same
+  // operator gate; it is registered after /findings so it cannot be
+  // shadowed by (or shadow) the findings list route.
+  app.get(`/scans/${SCAN_ID}/findings/${FINDING_ID}/raw`, (c) =>
+    handleRawArtifact(c.env, makeStore(c), c.req.param("scanId"), c.req.param("findingId")),
+  );
   app.get(`/scans/${SCAN_ID}/sarif`, (c) => handleSarif(c.env, makeStore(c), c.req.param("scanId")));
   app.post(`/scans/${SCAN_ID}/cancel`, (c) =>
     handleCancelScan(c.req.raw, c.env, makeStore(c), c.req.param("scanId")),
