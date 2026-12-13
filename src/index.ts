@@ -6,7 +6,7 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
 import { handleGoogleCallback, handleGoogleStart, handleLogout, handleMe } from "./google-oidc";
-import { json, jsonError } from "./http";
+import { json, jsonError, withNoStore } from "./http";
 import { d1ScanStore } from "./scan-store";
 import { withSecurityHeaders } from "./security-headers";
 import { createApiApp } from "./server/api";
@@ -23,7 +23,7 @@ app.route("/api", createApiApp((c) => d1ScanStore(c.env.AEGIS_DB)));
 app.get("/auth/google/start", (c) => handleGoogleStart(c.req.raw, c.env));
 app.get("/auth/google/callback", (c) => handleGoogleCallback(c.req.raw, c.env, d1SessionStore(c.env.AEGIS_DB)));
 app.get("/auth/logout", (c) => handleLogout(c.req.raw, d1SessionStore(c.env.AEGIS_DB)));
-app.get("/auth/me", (c) => handleMe(c.req.raw, d1SessionStore(c.env.AEGIS_DB)));
+app.get("/auth/me", (c) => handleMe(c.req.raw, d1SessionStore(c.env.AEGIS_DB), c.env));
 
 app.notFound(() => jsonError("Not found", 404));
 
@@ -43,9 +43,12 @@ export function isAppRoute(pathname: string): boolean {
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
-    const response = isAppRoute(pathname)
+    const appRoute = isAppRoute(pathname);
+    const response = appRoute
       ? await app.fetch(request, env, ctx)
       : await env.ASSETS.fetch(request);
-    return withSecurityHeaders(response);
+    // Operator data and session state never enter a cache; the Astro build
+    // keeps whatever caching the asset server gave it.
+    return withSecurityHeaders(appRoute ? withNoStore(response) : response);
   },
 } satisfies ExportedHandler<Env>;

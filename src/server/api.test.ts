@@ -41,6 +41,7 @@ function harness(overrides: Partial<Env> = {}): Harness {
   const env = {
     AEGIS_API_KEY: KEY,
     AEGIS_ORIGIN: "https://aegis.test",
+    AEGIS_ALLOWED_EMAILS: "operator@example.com",
     CALLBACK_SECRET: "test-callback-secret",
     GITHUB_TOKEN: "test-github-token",
     GITHUB_OWNER: "cloudkid-labs",
@@ -885,7 +886,9 @@ describe("invasion create success", () => {
     await sessions.create(await sha256Hex(token), "operator@example.com", now, now + 60_000);
     const app = createApiApp(() => store, () => sessions);
 
-    const res = await postJson(app, env, "/scans", invasionPayload(), { cookie: `${SESSION_COOKIE}=${token}` });
+    const res = await postJson(app, env, "/scans", invasionPayload(), {
+      cookie: `${SESSION_COOKIE}=${token}`, origin: env.AEGIS_ORIGIN,
+    });
     expect(res.status).toBe(201);
     const body = (await res.json()) as { id: string };
     expect((await store.getAuthorization(body.id))!.email).toBe("operator@example.com");
@@ -1106,7 +1109,8 @@ describe("invasion retry", () => {
     const app = createApiApp(() => store, () => sessions);
 
     const res = await app.request(`/scans/${ORIG}/retry`, {
-      method: "POST", headers: { cookie: `${SESSION_COOKIE}=${token}` },
+      method: "POST",
+      headers: { cookie: `${SESSION_COOKIE}=${token}`, origin: env.AEGIS_ORIGIN },
     }, env);
     expect(res.status).toBe(201);
     const newId = ((await res.json()) as { id: string }).id;
@@ -1226,5 +1230,212 @@ describe("invasion retry", () => {
     expect(copy.status).toBe("failed");
     expect(copy.error).toContain("too many SQL variables");
     expect((await store.events(copy.id)).some((e) => e.event === "failed")).toBe(true);
+  });
+});
+
+describe("response privacy at the API app", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+
+  it("marks success, download and error responses private and uncacheable", async () => {
+    const { env, store } = harness();
+    await seed(store, ID, "completed", "invasion");
+    await store.insertFindings([finding(ID, "s-low", "low", "2026-11-23T00:00:01.000Z")]);
+    const app = createApiApp(() => store);
+
+    const list = await app.request("/scans", { headers: auth }, env);
+    expect(list.status).toBe(200);
+    expect(list.headers.get("cache-control")).toBe("private, no-store");
+
+    // The SARIF download is built by hand, not through the JSON envelope.
+    const sarif = await app.request(`/scans/${ID}/sarif`, { headers: auth }, env);
+    expect(sarif.status).toBe(200);
+    expect(sarif.headers.get("content-type")).toBe("application/sarif+json");
+    expect(sarif.headers.get("content-disposition")).toContain("attachment");
+    expect(sarif.headers.get("cache-control")).toBe("private, no-store");
+
+    const unauthorized = await app.request("/scans", {}, env);
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.headers.get("cache-control")).toBe("private, no-store");
+
+    const missing = await app.request(`/scans/${"0".repeat(32)}`, { headers: auth }, env);
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("cache-control")).toBe("private, no-store");
+
+    const unknown = await app.request("/nope", { headers: auth }, env);
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers.get("cache-control")).toBe("private, no-store");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Allowlist revocation and CSRF depth at the operator gate.
+// ---------------------------------------------------------------------------
+
+describe("operator gate: allowlist revocation", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+
+  async function sessionFor(email: string, ttl = 100_000) {
+    const sessions = memorySessionStore();
+    const token = "F".repeat(43);
+    const now = Date.now();
+    await sessions.create(await sha256Hex(token), email, now, now + ttl);
+    return { sessions, cookie: `${SESSION_COOKIE}=${token}` };
+  }
+
+  it("denies a session whose email left the allowlist, with no side effects and no bearer fallback", async () => {
+    const { env, store, doCalls, dispatches } = harness({ AEGIS_ALLOWED_EMAILS: "someone-else@example.com" });
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await sessionFor("operator@example.com");
+    const app = createApiApp(() => store, () => sessions);
+
+    // The bearer key is present on purpose: a revoked session must not fall
+    // through to the automation path.
+    const res = await app.request(`/scans/${ID}/cancel`, {
+      method: "POST", headers: { cookie, ...auth },
+    }, env);
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Unauthorized" });
+    expect(doCalls).toEqual([]);
+    expect(dispatches).toEqual([]);
+    expect((await store.get(ID))!.status).toBe("running");
+  });
+
+  it("denies a removed operator on reads too", async () => {
+    const { env, store } = harness({ AEGIS_ALLOWED_EMAILS: "someone-else@example.com" });
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await sessionFor("operator@example.com");
+    const app = createApiApp(() => store, () => sessions);
+
+    const res = await app.request("/scans", { headers: { cookie } }, env);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Unauthorized" });
+  });
+
+  it("denies every session when the allowlist is empty or missing", async () => {
+    for (const allowed of ["", undefined] as const) {
+      const { env, store } = harness({ AEGIS_ALLOWED_EMAILS: allowed as unknown as string });
+      const { sessions, cookie } = await sessionFor("operator@example.com");
+      const app = createApiApp(() => store, () => sessions);
+      const res = await app.request("/scans", { headers: { cookie } }, env);
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it("matches the allowlist case-insensitively", async () => {
+    const { env, store } = harness({ AEGIS_ALLOWED_EMAILS: "Operator@Example.com" });
+    const { sessions, cookie } = await sessionFor("OPERATOR@example.com");
+    const app = createApiApp(() => store, () => sessions);
+    const res = await app.request("/scans", { headers: { cookie } }, env);
+    expect(res.status).toBe(200);
+  });
+
+  it("keeps the bearer path for automation when no session cookie is present", async () => {
+    const { env, store } = harness({ AEGIS_ALLOWED_EMAILS: "" });
+    const app = createApiApp(() => store, () => memorySessionStore());
+    const res = await app.request("/scans", { headers: auth }, env);
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("operator gate: same-origin for browser state changes", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+  const ORIGIN = "https://aegis.test";
+
+  async function browserSession(email = "operator@example.com") {
+    const sessions = memorySessionStore();
+    const token = "G".repeat(43);
+    const now = Date.now();
+    await sessions.create(await sha256Hex(token), email, now, now + 100_000);
+    return { sessions, cookie: `${SESSION_COOKIE}=${token}` };
+  }
+
+  it("refuses a cancel that carries no Origin", async () => {
+    const { env, store, doCalls } = harness();
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await browserSession();
+    const app = createApiApp(() => store, () => sessions);
+
+    const res = await app.request(`/scans/${ID}/cancel`, { method: "POST", headers: { cookie } }, env);
+    expect(res.status).toBe(403);
+    expect(doCalls).toEqual([]);
+    expect((await store.get(ID))!.status).toBe("running");
+  });
+
+  it("refuses a cancel from a foreign Origin", async () => {
+    const { env, store, doCalls } = harness();
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await browserSession();
+    const app = createApiApp(() => store, () => sessions);
+
+    for (const origin of ["https://evil.example", "null", `${ORIGIN}/`, ORIGIN.toUpperCase()]) {
+      const res = await app.request(`/scans/${ID}/cancel`, {
+        method: "POST", headers: { cookie, origin },
+      }, env);
+      expect(res.status).toBe(403);
+    }
+    expect(doCalls).toEqual([]);
+    expect((await store.get(ID))!.status).toBe("running");
+  });
+
+  it("refuses a retry from a foreign Origin before dispatching anything", async () => {
+    const { env, store, dispatches } = harness();
+    await seed(store, ID, "failed");
+    const { sessions, cookie } = await browserSession();
+    const app = createApiApp(() => store, () => sessions);
+
+    const res = await app.request(`/scans/${ID}/retry`, {
+      method: "POST", headers: { cookie, origin: "https://evil.example" },
+    }, env);
+    expect(res.status).toBe(403);
+    expect(dispatches).toEqual([]);
+    expect(await store.list(10)).toHaveLength(1);
+  });
+
+  it("admits a state change from the configured origin", async () => {
+    const { env, store, doCalls } = harness();
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await browserSession();
+    const app = createApiApp(() => store, () => sessions);
+
+    const res = await app.request(`/scans/${ID}/cancel`, {
+      method: "POST", headers: { cookie, origin: ORIGIN },
+    }, env);
+    expect(res.status).toBe(200);
+    expect(doCalls).toEqual(["/cancel"]);
+    expect((await store.get(ID))!.status).toBe("cancelled");
+  });
+
+  it("does not require an Origin for reads", async () => {
+    const { env, store } = harness();
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await browserSession();
+    const app = createApiApp(() => store, () => sessions);
+
+    const res = await app.request("/scans", { headers: { cookie } }, env);
+    expect(res.status).toBe(200);
+  });
+
+  it("leaves bearer automation unchanged: no Origin required", async () => {
+    const { env, store, dispatches } = harness();
+    await seed(store, ID, "failed");
+    const app = createApiApp(() => store, () => memorySessionStore());
+
+    const res = await app.request(`/scans/${ID}/retry`, { method: "POST", headers: auth }, env);
+    expect(res.status).toBe(201);
+    expect(dispatches).toHaveLength(1);
+  });
+
+  it("refuses a browser state change when no origin is configured", async () => {
+    const { env, store } = harness({ AEGIS_ORIGIN: "" });
+    await seed(store, ID, "running");
+    const { sessions, cookie } = await browserSession();
+    const app = createApiApp(() => store, () => sessions);
+
+    const res = await app.request(`/scans/${ID}/cancel`, {
+      method: "POST", headers: { cookie, origin: ORIGIN },
+    }, env);
+    expect(res.status).toBe(403);
+    expect((await store.get(ID))!.status).toBe("running");
   });
 });
