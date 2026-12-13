@@ -350,6 +350,7 @@ const computeDisplay = buildExecutionProviderDisplay({});
       // The same-origin session cookie authenticates the API; no key is stored
       // client side. Headless automation uses the Bearer API key server-side.
       import { matchesQuery } from "../client/search";
+      import { parseRichText, plainTextFromRich } from "../client/rich-text";
 
       async function api(path, opts = {}) {
         const res = await fetch(path, { ...opts, headers: { "content-type": "application/json", ...(opts.headers || {}) } });
@@ -622,22 +623,113 @@ const computeDisplay = buildExecutionProviderDisplay({});
         select.value = "";
       }
 
+      // Renders the allowlist node tree from ../client/rich-text with
+      // createElement/textContent only. The parser has already dropped
+      // dangerous tags, attributes and non-http(s) hrefs, so a link node
+      // is a safe anchor by construction; everything else is text.
+      function renderRichNode(node) {
+        switch (node.type) {
+          case "text":
+            return document.createTextNode(node.text);
+          case "break":
+            return document.createElement("br");
+          case "paragraph": {
+            const p = document.createElement("p");
+            for (const child of node.children) p.append(renderRichNode(child));
+            return p;
+          }
+          case "strong": {
+            const s = document.createElement("strong");
+            for (const child of node.children) s.append(renderRichNode(child));
+            return s;
+          }
+          case "em": {
+            const em = document.createElement("em");
+            for (const child of node.children) em.append(renderRichNode(child));
+            return em;
+          }
+          case "code": {
+            const code = document.createElement("code");
+            for (const child of node.children) code.append(renderRichNode(child));
+            return code;
+          }
+          case "link": {
+            const a = el("a", null, {
+              href: node.href, target: "_blank", rel: "noopener noreferrer",
+            });
+            for (const child of node.children) a.append(renderRichNode(child));
+            return a;
+          }
+          case "list": {
+            const listEl = document.createElement(node.ordered ? "ol" : "ul");
+            for (const item of node.items) {
+              const li = document.createElement("li");
+              for (const child of item) li.append(renderRichNode(child));
+              listEl.append(li);
+            }
+            return listEl;
+          }
+          default:
+            return document.createTextNode("");
+        }
+      }
+
+      // A rich-text cell for Description/Remediation: parse, render the
+      // tree, and fall back to plain text when a non-blank value parses
+      // to nothing (markup-only garbage).
+      function richCell(value) {
+        const cell = el("dd", null, { class: "finding-rich" });
+        const nodes = parseRichText(value);
+        if (nodes.length === 0) {
+          cell.textContent = String(value ?? "");
+          return cell;
+        }
+        for (const node of nodes) cell.append(renderRichNode(node));
+        return cell;
+      }
+
       function findingDetail(f) {
         const tr = el("tr", null, { class: "finding-detail", id: `finding-detail-${f.id}` });
         const cell = el("td", null, { colspan: "4" });
         const list = el("dl", null, { class: "finding-detail-list" });
+        // The proof block may carry the same evidence string as the top
+        // field (ZAP instances); when it does, show it once, in the proof
+        // block, instead of printing it twice.
+        let proofEvidence = null;
+        if (f.proof) {
+          try {
+            const parsed = JSON.parse(f.proof);
+            if (parsed && typeof parsed === "object" && typeof parsed.evidence === "string" && parsed.evidence.trim() !== "") {
+              proofEvidence = parsed.evidence;
+            }
+          } catch { /* proofDetail degrades the same corrupt value to nothing */ }
+        }
         const fields = [
           ["Description", f.description],
-          ["Evidence", f.evidence],
+          ["Evidence", proofEvidence !== null && proofEvidence === f.evidence ? null : f.evidence],
+          ["Parameter", f.parameter],
           ["Remediation", f.remediation],
           ["CWE", f.cwe == null ? null : `CWE-${f.cwe}`],
-          ["Raw artifact", f.rawRef],
         ];
         for (const [label, value] of fields) {
-          // Every value is rendered with textContent (see el); tool output is
-          // never markup.
           if (value == null || String(value).trim() === "") continue;
-          list.append(el("dt", label), el("dd", value));
+          if (label === "Description" || label === "Remediation") {
+            list.append(el("dt", label), richCell(value));
+          } else {
+            // Evidence and the rest stay plain text: tool output is data.
+            list.append(el("dt", label), el("dd", value));
+          }
+        }
+        if (f.rawRef != null && String(f.rawRef).trim() !== "") {
+          const dd = el("dd", null, { class: "finding-raw" });
+          const link = el("a", "View raw artifact (new tab)", {
+            class: "raw-artifact-link",
+            href: `/api/scans/${f.scanId}/findings/${f.id}/raw`,
+            target: "_blank",
+            rel: "noopener noreferrer",
+          });
+          dd.append(link, el("span", f.rawRef, { class: "raw-ref" }));
+          list.append(el("dt", "Raw artifact"), dd);
         }
         const proof = proofDetail(f.proof);
         if (proof) list.append(el("dt", "Proof"), proof);
@@ -658,11 +750,35 @@ const computeDisplay = buildExecutionProviderDisplay({});
         try { proof = JSON.parse(raw); } catch { return null; }
         if (!proof || typeof proof !== "object") return null;
         const dd = el("dd", null, { class: "finding-proof" });
-        dd.append(el("p", proof.replayable
+        const replayable = proof.replayable === true;
+        dd.append(el("p", replayable
           ? "Replayable — the exact request and response were captured."
           : "Observed — tool-reported evidence, not a captured exchange.",
-          { class: `proof-badge ${proof.replayable ? "proof-replayable" : "proof-observed"}` }));
-        for (const [label, value] of [["Request", proof.request], ["Response", proof.response], ["Method", proof.method], ["Attack", proof.attack]]) {
+          { class: `proof-badge ${replayable ? "proof-replayable" : "proof-observed"}` }));
+        // One plain line under the badge: what replayable means here, in
+        // operator words rather than the tool's claim.
+        dd.append(el("p", replayable
+          ? "Exact exchange captured by the tool; you can replay it by hand."
+          : "The tool reported this observation; no exact exchange was captured.",
+          { class: "proof-explainer" }));
+        // ZAP proofs (kind zap) report method/attack/evidence rather than
+        // a captured exchange; http proofs carry request/response. Labels
+        // say what the recorded data is — never how to perform an attack.
+        const isZap = proof.kind === "zap";
+        const sections = isZap
+          ? [
+              ["Method", proof.method],
+              ["What the scanner sent (attack)", proof.attack],
+              ["Evidence", proof.evidence],
+            ]
+          : [
+              ["Request", proof.request],
+              ["Response", proof.response],
+              ["Method", proof.method],
+              ["What the scanner sent (attack)", proof.attack],
+              ["Evidence", proof.evidence],
+            ];
+        for (const [label, value] of sections) {
           if (value == null || String(value).trim() === "") continue;
           dd.append(el("p", label, { class: "proof-label" }), el("pre", String(value), { class: "proof-block" }));
         }
@@ -772,7 +888,7 @@ const computeDisplay = buildExecutionProviderDisplay({});
         }
         const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
         const details = rows.map(([severity, tool, title, url, description, evidence, remediation, cwe]) =>
-          `<article><h2>${escape(title || "Untitled finding")}</h2><p><strong>${escape(severity)}</strong> · ${escape(tool)} · ${escape(cwe)}</p><p class="url">${escape(url)}</p>${description ? `<h3>Description</h3><p>${escape(description)}</p>` : ""}${evidence ? `<h3>Evidence</h3><p>${escape(evidence)}</p>` : ""}${remediation ? `<h3>Remediation</h3><p>${escape(remediation)}</p>` : ""}</article>`).join("");
+          `<article><h2>${escape(title || "Untitled finding")}</h2><p><strong>${escape(severity)}</strong> · ${escape(tool)} · ${escape(cwe)}</p><p class="url">${escape(url)}</p>${description ? `<h3>Description</h3><p>${escape(plainTextFromRich(description))}</p>` : ""}${evidence ? `<h3>Evidence</h3><p>${escape(evidence)}</p>` : ""}${remediation ? `<h3>Remediation</h3><p>${escape(plainTextFromRich(remediation))}</p>` : ""}</article>`).join("");
         report.document.write(`<!doctype html><html><head><title>Aegis findings</title><style>@page{size:auto;margin:18mm}body{font:12px Arial,sans-serif;color:#17212b}h1{font-size:22px}h2{font-size:15px;margin-bottom:4px}h3{font-size:11px;margin-bottom:2px}p{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 10px}.url{color:#455d70}article{break-inside:avoid;border-top:1px solid #cbd5df;padding:8px 0}header{margin-bottom:18px}@media screen{body{max-width:900px;margin:40px auto;padding:0 24px}}</style></head><body><header><h1>Aegis findings</h1><p>${escape(detailScan?.target)} · ${escape(detailScan?.id)} · ${new Date().toLocaleString()} · ${rows.length} findings</p></header>${details || "<p>No findings match the current filters.</p>"}<script>window.addEventListener("load",()=>window.print())<\/script></body></html>`);
         report.document.close();
       }

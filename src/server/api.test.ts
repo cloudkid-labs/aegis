@@ -1009,6 +1009,60 @@ describe("sarif route", () => {
   });
 });
 
+describe("raw artifact route", () => {
+  const RAW_SCAN = "9".repeat(32);
+  const RAW_FINDING = "e".repeat(64);
+
+  function rawFinding(rawRef: string | null): Finding {
+    return {
+      id: RAW_FINDING, scanId: RAW_SCAN, tool: "zap-full", severity: "high", confidence: "high",
+      title: "A finding", description: "", url: "https://example.com/",
+      parameter: null, evidence: null, cwe: null, remediation: null,
+      rawRef, proof: null, createdAt: new Date().toISOString(),
+    };
+  }
+
+  it("serves the finding's raw artifact to an authorized caller", async () => {
+    const key = `scans/${RAW_SCAN}/raw/zap-full-1.json`;
+    const { env, store } = harness({
+      ARTIFACTS: {
+        get: async (k: string) => (k === key ? { text: async () => '{"ok":true}' } : null),
+      } as unknown as R2Bucket,
+    });
+    await seed(store, RAW_SCAN, "completed", "invasion");
+    await store.insertFindings([rawFinding(key)]);
+    const app = createApiApp(() => store);
+
+    const res = await app.request(`/scans/${RAW_SCAN}/findings/${RAW_FINDING}/raw`, { headers: auth }, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(res.headers.get("content-disposition")).toBe("inline");
+    // The middleware stamps the no-store policy even on this hand-built body.
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(await res.text()).toBe('{"ok":true}');
+  });
+
+  it("rejects the raw artifact route without authorization", async () => {
+    const { env, store } = harness();
+    const app = createApiApp(() => store);
+
+    const res = await app.request(`/scans/${RAW_SCAN}/findings/${RAW_FINDING}/raw`, {}, env);
+    expect(res.status).toBe(401);
+  });
+
+  it("refuses a stored rawRef that traverses out of the scan prefix", async () => {
+    const { env, store } = harness({
+      ARTIFACTS: { get: async () => ({ text: async () => "secret" }) } as unknown as R2Bucket,
+    });
+    await seed(store, RAW_SCAN, "completed", "invasion");
+    await store.insertFindings([rawFinding(`scans/${RAW_SCAN}/raw/../secret.json`)]);
+    const app = createApiApp(() => store);
+
+    const res = await app.request(`/scans/${RAW_SCAN}/findings/${RAW_FINDING}/raw`, { headers: auth }, env);
+    expect(res.status).toBe(404);
+  });
+});
+
 describe("invasion retry", () => {
   const ORIG = "d".repeat(32);
 
