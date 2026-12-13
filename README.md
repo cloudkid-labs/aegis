@@ -88,6 +88,29 @@ Findings aim to *prove* what they claim without exploiting anything:
 - nuclei also runs with `-exclude-tags dos,intrusive`: destructive template classes never run, even when the operator selects nuclei.
 - Proof bodies are capped in the normalizer; the raw R2 artifact keeps the full exchange, clipped in the executor only when the callback budget would otherwise drop whole findings.
 
+## Verification compute provider
+
+This setting selects where verification and maintenance jobs run: the static
+build, the type check, the unit tests and the browser regression suite. It is
+read-only configuration — `src/config/execution-provider.ts` models and
+validates the setting and nothing else. There is no execution wiring in this
+change: the module does not dispatch, schedule or enqueue a job.
+
+GitHub Actions is the default and the fail-closed fallback. A missing, blank
+or unrecognised provider value resolves to `github-actions`.
+
+The Agent37 container option is disabled unless it is explicitly enabled
+(`enabled: true`) together with a validated container image reference and a
+resource ceiling. The image reference must be lowercase, must not contain
+whitespace, shell metacharacters, path traversal or option-like values, and may
+carry an optional `:tag` or an `@sha256:` digest of 64 hexadecimal characters.
+Resource ceilings are at most 2 CPU, 4096 MB of memory and 12 GB of disk; a
+value above a ceiling is rejected rather than truncated. When any of these
+checks fail, the provider resolves to disabled with a stated reason.
+
+No remote instance, container or credential was provisioned or contacted while
+adding this setting.
+
 ## Tests
 
 Two vitest projects:

@@ -5,12 +5,13 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { isAuthorized } from "../auth";
 import type { Env } from "../env";
+import { isAllowedEmail, parseAllowlist } from "../google-oidc";
 import { handleCallback } from "../handlers/callback";
 import {
   handleAssets, handleCancelScan, handleCreateScan, handleFindings, handleGetScan,
   handleInvasionPreview, handleListScans, handleRetryScan, handleSarif,
 } from "../handlers/scans";
-import { jsonError } from "../http";
+import { jsonError, withNoStore } from "../http";
 import type { ScanStore } from "../scan-store";
 import { currentSession } from "../session";
 import { d1SessionStore, type SessionStore } from "../session-store";
@@ -29,15 +30,48 @@ const API_KEY_IDENTITY = "api-key";
 export type StoreFactory = (c: ApiContext) => ScanStore;
 export type SessionFactory = (c: ApiContext) => SessionStore;
 
-// Same 32-hex scan id the old hand-rolled regex enforced. A path that does
-// not match falls to notFound, so unknown ids still answer "Not found".
+/** Same 32-hex scan id the old hand-rolled regex enforced. A path that does
+ * not match falls to notFound, so unknown ids still answer "Not found". */
 const SCAN_ID = ":scanId{[0-9a-f]{32}}";
+
+/** Methods that change state. GET/HEAD are reads and keep their semantics. */
+const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/** The configured deployment origin, or "" when it is not configured. */
+function configuredOrigin(env: Env): string {
+  return (env.AEGIS_ORIGIN ?? "").trim().replace(/\/$/, "");
+}
+
+/**
+ * Fail-closed same-origin check for a browser (cookie-authenticated)
+ * state-changing request. cancel and retry never read a JSON body, so the
+ * content-type defence in ./http does not cover them; a cross-site request
+ * that rides the session cookie must be refused here instead.
+ *
+ * Missing Origin, a mismatched Origin, or an unconfigured origin all deny.
+ * Bearer automation carries no session cookie and is untouched.
+ */
+function isSameOriginBrowserRequest(request: Request, env: Env): boolean {
+  const expected = configuredOrigin(env);
+  const origin = request.headers.get("origin");
+  if (!expected || !origin) return false;
+  return origin === expected;
+}
 
 export function createApiApp(
   makeStore: StoreFactory,
   makeSession: SessionFactory = (c) => d1SessionStore(c.env.AEGIS_DB),
 ): Hono<ApiEnv> {
   const app = new Hono<ApiEnv>({ strict: false });
+
+  // Nothing under /api may be cached, whatever shape it takes: the JSON
+  // envelope already says so, and this covers the SARIF download, the plain
+  // error paths and anything a handler builds by hand. Status, body, Location
+  // and Set-Cookie are untouched.
+  app.use("*", async (c, next) => {
+    await next();
+    c.res = withNoStore(c.res);
+  });
 
   // Executor callback. Authenticated by its own short-lived HMAC token,
   // validated inside the scan's Durable Object, so it must stay outside the
@@ -53,6 +87,17 @@ export function createApiApp(
   const requireOperator = async (c: ApiContext, next: () => Promise<void>) => {
     const session = await currentSession(c.req.raw, makeSession(c));
     if (session) {
+      // Revocation: the allowlist is re-read on every cookie-authenticated
+      // request, so removing an operator takes effect immediately. A revoked
+      // session is refused outright — it never falls through to the bearer
+      // path, and nothing has been written or dispatched at this point.
+      const allowlist = parseAllowlist(c.env.AEGIS_ALLOWED_EMAILS);
+      if (!isAllowedEmail(session.email, allowlist)) {
+        return jsonError("Unauthorized", 401);
+      }
+      if (STATE_CHANGING.has(c.req.method.toUpperCase()) && !isSameOriginBrowserRequest(c.req.raw, c.env)) {
+        return jsonError("Cross-origin request refused", 403);
+      }
       c.set("operatorEmail", session.email);
       return next();
     }
