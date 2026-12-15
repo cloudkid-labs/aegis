@@ -8,7 +8,8 @@
     "build": "astro build",
     "test": "vitest run",
     "test:browser": "node scripts/browser-test.mjs",
-    "test:migration": "node scripts/migration-test.mjs"
+    "test:migration": "node scripts/migration-test.mjs",
+    "blue-team": "node scripts/blue-team-scan.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240909.0",
