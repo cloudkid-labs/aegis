@@ -9,7 +9,8 @@ import type { Env } from "../env";
 import { sha256Hex } from "../auth";
 import { SESSION_COOKIE } from "../session";
 import { d1SessionStore } from "../session-store";
-import { purge } from "./store";
+import { approvedScope, revokeGrant, rootAllowed } from "./blue-shared";
+import { expiry, purge } from "./store";
 const e = env as unknown as Env & { TEST_MIGRATIONS: D1Migration[] },
   db = e.AEGIS_DB,
   origin = "https://aegis.test",
@@ -26,9 +27,14 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await db.batch(
-    ["inventory_events", "snapshots", "scopes"].map((t) =>
-      db.prepare(`DELETE FROM ${t}`),
-    ),
+    [
+      "blue_audit",
+      "rdap_checks",
+      "blue_grants",
+      "inventory_events",
+      "snapshots",
+      "scopes",
+    ].map((t) => db.prepare(`DELETE FROM ${t}`)),
   );
 });
 const request = (
@@ -305,25 +311,228 @@ describe("inventory acceptance", () => {
     }
     expect(total).toBe(2000);
   }, 30000);
-  it("V11 V12 expires before purge, reports lag, leaves legacy rows alone", async () => {
+  async function expectReadiness(ready: boolean) {
+    const response = await request("ready");
+    expect.soft(response.status).toBe(ready ? 200 : 503);
+    expect(await response.json()).toEqual({
+      ready,
+      revision: e.RELEASE_REVISION,
+      schema: 6,
+      retentionLag: !ready,
+    });
+  }
+  it("V12 V18 requires both migration markers", async () => {
+    for (const name of ["0005_inventory.sql", "0006_blue.sql"]) {
+      const rename = db.prepare("UPDATE d1_migrations SET name=? WHERE name=?");
+      await rename.bind("missing", name).run();
+      try {
+        expect((await request("ready")).status).toBe(503);
+      } finally {
+        await rename.bind(name, "missing").run();
+      }
+    }
+    await expectReadiness(true);
+  });
+  it("V14 requires a known canonical root and fails closed on any malformed entry", async () => {
+    const id = await root();
+    const config = { ...e, AEGIS_ROOTS: "Bücher.com., Example.COM." };
+    expect(rootAllowed(config, "xn--bcher-kva.com")).toBe(true);
+    expect(rootAllowed(config, "Example.COM.")).toBe(false);
+    expect(rootAllowed(config, "sub.example.com")).toBe(false);
+    expect(await approvedScope(config, id)).toEqual({
+      id,
+      domain: "example.com",
+    });
+    await expect(approvedScope(config, "unknown")).rejects.toMatchObject({
+      status: 404,
+    });
+    for (const AEGIS_ROOTS of [
+      "",
+      "example.net",
+      "example.com,*.invalid",
+      "example.com,",
+    ])
+      await expect(
+        approvedScope({ ...e, AEGIS_ROOTS }, id),
+      ).rejects.toMatchObject({ status: 403 });
+  });
+  it("V11 V16 V18 cascades changes but preserves audit and daily reservations across grant replacement", async () => {
+    const id = await root(),
+      at = new Date().toISOString(),
+      until = expiry(at, 90);
+    const reserve = db.prepare(
+      `INSERT INTO rdap_checks(scopeId,day,grantId,at,expiresAt)
+       VALUES(?1,substr(?2,1,10),?3,?2,?4)`,
+    );
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO blue_grants(id,scopeId,kind,actor,at,expiresAt,inventoryId,reportId,mappings)
+           VALUES('review',?1,'blue','operator',?2,?3,'inventory','report','[]'),
+                 ('registry',?1,'rdap','operator',?2,?3,NULL,NULL,NULL)`,
+        )
+        .bind(id, at, until),
+      db
+        .prepare(
+          "INSERT INTO blue_changes VALUES('review',0,1,'open','ref-marker','operator',?)",
+        )
+        .bind(at),
+      reserve.bind(id, at, "registry", until),
+      db.prepare(
+        "UPDATE rdap_checks SET outcome='ok',registeredAt='2001-01-01',registrationExpiresAt='2030-01-01'",
+      ),
+    ]);
+    await expectReadiness(true);
+    await expect(
+      revokeGrant(db, id, "blue", "registry", "reviewer"),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      revokeGrant(db, "other", "rdap", "registry", "reviewer"),
+    ).rejects.toMatchObject({ status: 409 });
+    await revokeGrant(db, id, "rdap", "registry", "reviewer");
+    await expect(
+      revokeGrant(db, id, "rdap", "registry", "reviewer"),
+    ).rejects.toMatchObject({ status: 409 });
+    const audit = db.prepare("SELECT * FROM blue_audit ORDER BY id");
+    const { results } = await audit.all();
+    expect(results).toHaveLength(6);
+    expect(results[4]).toMatchObject({
+      action: "rdap-check",
+      status: "ok",
+    });
+    expect(results[4]!.expiresAt).toBe(expiry(String(results[4]!.at), 180));
+    expect(results[5]).toMatchObject({
+      action: "rdap-revoked",
+      actor: "reviewer",
+    });
+    expect(JSON.stringify(results)).not.toMatch(
+      /ref-marker|2001-01-01|2030-01-01/,
+    );
+    await db.exec("UPDATE blue_grants SET expiresAt='2000-01-01'");
+    await expect(
+      revokeGrant(db, id, "blue", "review", "reviewer"),
+    ).rejects.toMatchObject({ status: 409 });
+    await expectReadiness(false);
+    await purge(db);
+    await expectReadiness(true);
+    expect(await db.prepare("SELECT 1 FROM blue_changes").first()).toBeNull();
+    expect((await audit.all()).results).toEqual(results);
+    await db
+      .prepare(
+        `INSERT INTO blue_grants(id,scopeId,kind,actor,at,expiresAt)
+         VALUES('replacement',?,'rdap','operator',?,?)`,
+      )
+      .bind(id, at, until)
+      .run();
+    await expect(
+      reserve.bind(id, at, "replacement", until).run(),
+    ).rejects.toThrow(/UNIQUE/);
+    await db.exec("UPDATE rdap_checks SET expiresAt='2000-01-01'");
+    await expectReadiness(false);
+    await purge(db);
+    await expectReadiness(true);
+    expect(await db.prepare("SELECT 1 FROM rdap_checks").first()).toBeNull();
+    expect((await audit.all()).results).toHaveLength(7);
+  });
+  it("V18 drains at most 50 changes before deleting an expired grant", async () => {
+    const id = await root();
+    await db
+      .prepare(
+        `INSERT INTO blue_grants(id,scopeId,kind,actor,at,expiresAt,inventoryId,reportId,mappings)
+         VALUES('bulk',?,'blue','operator','2000-01-01','2000-04-01','inventory','report','[]')`,
+      )
+      .bind(id)
+      .run();
+    await db
+      .prepare(
+        `WITH RECURSIVE versions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM versions WHERE n<120)
+         INSERT INTO blue_changes(grantId,ordinal,version,state,evidenceRef,actor,at)
+         SELECT 'bulk',0,n,'open','ref','operator',? FROM versions`,
+      )
+      .bind(new Date().toISOString())
+      .run();
+    const count = () =>
+      db.prepare("SELECT count(*) AS n FROM blue_changes").first<number>("n");
+    const grant = () =>
+      db.prepare("SELECT id FROM blue_grants WHERE id='bulk'").first();
+    await purge(db);
+    expect(await count()).toBe(70);
+    expect(await grant()).not.toBeNull();
+    await expectReadiness(false);
+    await purge(db);
+    expect(await count()).toBe(20);
+    await expectReadiness(false);
+    await purge(db);
+    expect(await count()).toBe(0);
+    expect(await grant()).toBeNull();
+    expect(
+      await db.prepare("SELECT count(*) AS n FROM blue_audit").first<number>("n"),
+    ).toBe(120);
+    await expectReadiness(true);
+  });
+  it("V18 purges at most 50 parents per table and flags audit-only backlog", async () => {
+    const id = await root();
+    await db
+      .prepare(
+        `WITH RECURSIVE days(day) AS (
+           VALUES('2000-01-01') UNION ALL SELECT date(day,'+1 day') FROM days WHERE day<'2000-02-20')
+         INSERT INTO blue_grants(id,scopeId,kind,actor,at,expiresAt)
+         SELECT day,?,'rdap','operator',day,date(day,'+1 day') FROM days`,
+      )
+      .bind(id)
+      .run();
+    await db.exec(
+      "INSERT INTO rdap_checks(scopeId,day,grantId,at,expiresAt) SELECT scopeId,at,id,at,date(at,'+90 days') FROM blue_grants",
+    );
+    const pending = db.prepare(
+      `SELECT (SELECT count(*) FROM blue_grants) AS grants,
+              (SELECT count(*) FROM rdap_checks) AS checks,
+              (SELECT count(*) FROM blue_audit) AS events`,
+    );
+    await purge(db);
+    expect(await pending.first()).toEqual({ grants: 1, checks: 1, events: 52 });
+    await expectReadiness(false);
+    await purge(db);
+    expect(await pending.first()).toEqual({ grants: 0, checks: 0, events: 2 });
+    await expectReadiness(false);
+    await purge(db);
+    expect(await pending.first()).toEqual({ grants: 0, checks: 0, events: 0 });
+    await expectReadiness(true);
+  });
+  it("V11 V12 fails readiness on expired snapshots without affecting liveness", async () => {
     const id = await root(),
       { snapshotId } = await (
         await upload(id, "aged")
       ).json<{ snapshotId: string }>();
+    await expectReadiness(true);
     await db
       .prepare("UPDATE snapshots SET expiresAt='2000-01-01' WHERE id=?")
       .bind(snapshotId)
       .run();
     expect((await request("snapshots/" + snapshotId)).status).toBe(404);
-    expect(await (await request("ready")).text()).toContain(
-      '"retentionLag":true',
-    );
+    const health = await request("health");
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true });
+    await expectReadiness(false);
     await purge(db);
+    await expectReadiness(true);
     expect(
       await db.prepare("SELECT count(*) AS n FROM observations").first("n"),
     ).toBe(0);
     expect(
       await db.prepare("SELECT count(*) AS n FROM inventory_events").first("n"),
+    ).toBe(1);
+  });
+  it("V11 V12 fails readiness on expired events alone", async () => {
+    const id = await root();
+    expect((await upload(id, "event")).status).toBe(201);
+    await expectReadiness(true);
+    await db.exec("UPDATE inventory_events SET expiresAt='2000-01-01'");
+    await expectReadiness(false);
+    await purge(db);
+    await expectReadiness(true);
+    expect(
+      await db.prepare("SELECT count(*) AS n FROM snapshots").first("n"),
     ).toBe(1);
   });
 });
@@ -390,4 +599,58 @@ it("V13 read-only fallback denies writes and never exposes legacy raw fields", a
     { ...e, WRITES_DISABLED: "true" },
   );
   expect(r.status).toBe(503);
+});
+it("R6 timeoutRecorded derives only from exact pair; raw error withheld", async () => {
+  const rows = [
+    {
+      id: "r6-timeout",
+      target: "https://user:SECRET-TARGET@example.com",
+      status: "failed",
+      error: "timeout",
+    },
+    {
+      id: "r6-cancelled",
+      target: "https://user:SECRET-TARGET@example.com",
+      status: "cancelled",
+      error: "timeout",
+    },
+    {
+      id: "r6-failed",
+      target: "https://user:SECRET-TARGET@example.com",
+      status: "failed",
+      error: "SECRET-ERROR",
+    },
+  ];
+  const now = new Date().toISOString();
+  await db.batch(
+    rows.map((row) =>
+      db
+        .prepare(
+          "INSERT INTO scans(id,target,phase,status,created_at,updated_at,error) VALUES(?,?,?,?,?,?,?)",
+        )
+        .bind(row.id, row.target, "explore", row.status, now, now, row.error),
+    ),
+  );
+  const listBody = await (await request("scans")).text();
+  expect(listBody).not.toContain("SECRET");
+  const { scans } = JSON.parse(listBody) as {
+    scans: {
+      id: string;
+      status: string;
+      timeoutRecorded: boolean;
+    }[];
+  };
+  const ids = ["r6-timeout", "r6-cancelled", "r6-failed"];
+  const filtered = scans.filter((s) => ids.includes(s.id));
+  expect(
+    ids.map((id) => filtered.find((s) => s.id === id)?.timeoutRecorded),
+  ).toEqual([true, false, false]);
+  const { scan: timeoutScan } = await (
+    await request("scans/r6-timeout")
+  ).json<{ scan: { timeoutRecorded: boolean } }>();
+  expect(timeoutScan.timeoutRecorded).toBe(true);
+  const { scan: failedScan } = await (
+    await request("scans/r6-failed")
+  ).json<{ scan: { timeoutRecorded: boolean } }>();
+  expect(failedScan.timeoutRecorded).toBe(false);
 });

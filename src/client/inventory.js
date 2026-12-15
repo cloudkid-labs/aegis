@@ -1,4 +1,7 @@
 // Browser view never follows an imported URI. Only app-owned links and API routes.
+import { NATIVE_PRODUCERS, parseNativeReport } from "./native-reports";
+import { hostTimeline, legacyHistory } from "./history.js";
+import { blueTeam } from "./blue.js";
 const query = new URLSearchParams(location.search);
 const view = document.querySelector("#view"),
   heading = document.querySelector("#heading"),
@@ -199,6 +202,7 @@ async function scopeView(id) {
     list = await api(path + "/snapshots");
   title(list.domain + " · Snapshots");
   notice.textContent = "Coverage describes the supplied records only.";
+  link("Blue Team review and registration", appUrl({ scope: id, blue: "1" }), el("p"));
   el("h3", "Import observations or SARIF");
   const instructions = el("details");
   el("summary", "Accepted file format", instructions);
@@ -243,6 +247,193 @@ async function scopeView(id) {
       input.disabled = false;
     }
   });
+  el("h3", "Import native scanner report (offline)");
+  el(
+    "p",
+    "Parsed locally in this browser. DNS classes, HTTP status and technology detail stay local only — local preview only — not stored. Publishing sends only supported hostname or SARIF projections, marked imported/unverified, with the coverage the server returns.",
+  );
+  const nativeSelectLabel = el("label", "Producer ", view),
+    producerSelect = el("select", null, nativeSelectLabel);
+  for (const p of NATIVE_PRODUCERS) el("option", p, producerSelect).value = p;
+  const sourceRefInput = field("Source reference", "text", view),
+    observedAtInput = field("Observed at", "text", view),
+    nativeFile = field("Native report file", "file", view);
+  observedAtInput.placeholder = "2026-12-11T10:00:00Z";
+  nativeFile.accept = ".json,.jsonl";
+  const reviewedHttp = [];
+  let nativeEnvelope = null,
+    lastNativeReview = "",
+    nativeKey = null;
+  let publishButton;
+  let nativeSummary;
+  function renderNative(result, producer) {
+    nativeSummary.replaceChildren();
+    const acceptedLocal =
+      producer === "nuclei" ||
+      producer === "zap-baseline" ||
+      producer === "zap-full"
+        ? result.findings.length
+        : producer === "httpx" || producer === "katana"
+          ? result.http.length
+          : result.claims.length;
+    el(
+      "p",
+      result.defects.length
+        ? `Submitted ${result.submitted} · excluded ${result.excluded} · defects ${result.defects.length} · no records ready to publish`
+        : `Submitted ${result.submitted} · accepted locally ${acceptedLocal} · excluded ${result.excluded} · defects ${result.defects.length}`,
+      nativeSummary,
+    );
+    if (result.defects.length) {
+      el(
+        "p",
+        "Defects: nothing was published. Fix the report and review again.",
+        nativeSummary,
+      );
+      for (const d of result.defects)
+        el(
+          "p",
+          `Record ${d.record ? d.record : "file"}: ${d.message}`,
+          nativeSummary,
+        );
+    } else if (result.envelope) {
+      el(
+        "p",
+        `Supported records ready to publish: ${acceptedLocal}. Local preview only — not stored until you publish.`,
+        nativeSummary,
+      );
+    }
+    if (!result.defects.length && producer === "subfinder" && result.claims.length) {
+      el("h4", "Subfinder claims (local preview only — not stored)", nativeSummary);
+      const claims = el("ul", null, nativeSummary);
+      for (const claim of result.claims)
+        el("li", `Record ${claim.record} · ${claim.host} · source ${claim.source ?? "not supplied"}`, claims);
+    }
+    if (result.dns.distinctHosts) {
+      const d = result.dns;
+      el(
+        "p",
+        `DNS distinct hosts ${d.distinctHosts} · IPv4-only ${d.ipv4Only} · IPv6-only ${d.ipv6Only} · both ${d.both} · no address evidence ${d.noAddress} (local preview only — not stored)`,
+        nativeSummary,
+      );
+    }
+    if (!result.defects.length && (producer === "httpx" || producer === "katana") && reviewedHttp.length) {
+      el(
+        "h4",
+        "HTTP observations by location (local preview only — not stored)",
+        nativeSummary,
+      );
+      const grouped = new Map();
+      for (const o of reviewedHttp) {
+        if (!grouped.has(o.location)) grouped.set(o.location, []);
+        grouped.get(o.location).push(o);
+      }
+      for (const [location, entries] of grouped) {
+        el(
+          "p",
+          `${location} — ${entries.length} observation(s)`,
+          nativeSummary,
+        );
+        const known = entries.filter((o) => o.techState !== "missing").length,
+          empty = entries.filter((o) => o.techState === "empty").length;
+        el("p", `Technology list supplied: ${known}/${entries.length} · empty ${empty} · missing ${entries.length - known}`, nativeSummary);
+        for (const o of entries)
+          el(
+            "p",
+            `${o.observedAt} · ${o.producer} · status ${o.status ?? "unknown"} · tech ${o.techState}${o.techState === "present" ? ": " + o.tech.join(", ") : ""}`,
+            nativeSummary,
+          );
+      }
+    }
+    if (result.findings.length) {
+      el("h4", "Findings by producer and rule", nativeSummary);
+      const grouped = new Map();
+      for (const f of result.findings) {
+        const k = f.producer + "\n" + (f.ruleId ?? "");
+        grouped.set(k, (grouped.get(k) ?? 0) + 1);
+      }
+      for (const [k, n] of grouped) {
+        const [producerName, ruleId] = k.split("\n");
+        el(
+          "p",
+          `${producerName} · ${ruleId || "no rule"} · ${n}`,
+          nativeSummary,
+        );
+      }
+      if (result.uncertainRule || result.uncertainSeverity)
+        el(
+          "p",
+          `Uncertain rule identity: ${result.uncertainRule} · uncertain severity: ${result.uncertainSeverity} (local counts)`,
+          nativeSummary,
+        );
+    }
+  }
+  const resetNative = () => {
+    nativeEnvelope = null;
+    nativeKey = null;
+    publishButton.disabled = true;
+  };
+  for (const control of [producerSelect, sourceRefInput, observedAtInput, nativeFile])
+    control.addEventListener("change", resetNative);
+  button("Review native report", async () => {
+    const f = nativeFile.files[0];
+    if (!f) throw Error("Choose a native report file first.");
+    if (f.size > 262144) throw Error("File exceeds 256 KiB.");
+    const result = parseNativeReport({
+      producer: producerSelect.value,
+      bytes: new Uint8Array(await f.arrayBuffer()),
+      sourceRef: sourceRefInput.value,
+      observedAt: observedAtInput.value,
+      scopeDomain: list.domain,
+    });
+    const signature = [
+      producerSelect.value,
+      f.name,
+      f.size,
+      f.lastModified,
+      sourceRefInput.value,
+      observedAtInput.value,
+    ].join("|");
+    if (signature !== lastNativeReview) {
+      lastNativeReview = signature;
+      if (!result.defects.length && (producerSelect.value === "httpx" || producerSelect.value === "katana"))
+        reviewedHttp.push(...result.http);
+      nativeKey = result.envelope ? crypto.randomUUID() : null;
+    }
+    nativeEnvelope = result.envelope;
+    if (nativeEnvelope && !nativeKey) nativeKey = crypto.randomUUID();
+    publishButton.disabled = !nativeEnvelope;
+    renderNative(result, producerSelect.value);
+    if (result.defects.length)
+      notice.textContent = "Native report has defects. Nothing was published.";
+    else
+      notice.textContent =
+        "Native report reviewed locally. Nothing published yet.";
+  });
+  publishButton = el("button", "Publish supported records", view);
+  publishButton.type = "button";
+  publishButton.addEventListener("click", async () => {
+    if (publishButton.disabled) return;
+    if (!nativeEnvelope || !nativeKey) {
+      report(Error("Review a native report first."));
+      return;
+    }
+    const env = nativeEnvelope,
+      key = nativeKey;
+    publishButton.disabled = true;
+    try {
+      const r = await api(path + "/imports", "POST", env, {
+        "Idempotency-Key": key,
+      });
+      location.assign(appUrl({ snapshot: r.snapshotId }));
+    } catch (e) {
+      report(e);
+    } finally {
+      publishButton.disabled = nativeEnvelope !== env ? true : !nativeEnvelope;
+    }
+  });
+  publishButton.disabled = true;
+  nativeSummary = el("div");
+  nativeSummary.setAttribute("aria-live", "polite");
   el("h3", "Snapshot history");
   await pager(
     path + "/snapshots",
@@ -255,6 +446,9 @@ async function scopeView(id) {
       ),
     "No snapshots yet. Import a local evidence file above.",
   );
+  const timeline = el("details");
+  el("summary", "Host timeline", timeline);
+  await hostTimeline(el("div", null, timeline), id, { el, link, appUrl, api, button, field });
 }
 async function detail(id) {
   const path = "snapshots/" + encodeURIComponent(id),
@@ -403,25 +597,15 @@ async function main() {
   const session = document.querySelector("#session");
   session.textContent = "Sign out · " + me.email;
   session.href = "/auth/logout";
+  if (query.has("scope") && query.get("blue") === "1")
+    return blueTeam(query.get("scope"), { view, notice, title, el, link, appUrl, api, button, field, actor: me.email });
   if (query.has("scope")) return scopeView(query.get("scope"));
   if (query.has("snapshot")) return detail(query.get("snapshot"));
   if (query.has("legacy")) {
     title("Legacy history");
     notice.textContent =
       "Read only. Stored status does not establish that a remote job stopped. Raw evidence withheld.";
-    let cursor = "";
-    const list = el("div");
-    const more = button("Load more", load);
-    async function load() {
-      const r = await api("scans?cursor=" + encodeURIComponent(cursor));
-      r.scans.forEach((s) =>
-        el("p", `${s.id} · ${s.phase} · ${s.status} · ${s.created_at}`, list),
-      );
-      if (!list.childElementCount) el("p", "No legacy scans.", list);
-      cursor = r.nextCursor;
-      more.hidden = !cursor;
-    }
-    return load();
+    return legacyHistory(view, { el, api, button });
   }
   await home();
 }
