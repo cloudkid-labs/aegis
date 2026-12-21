@@ -4,13 +4,18 @@ import { rdap } from "../inventory/rdap";
 import { Invalid } from "../inventory/input";
 import { Hono } from "hono";
 import type { Env } from "../env";
-import { jsonError } from "../http";
+import { jsonError, withNoStore } from "../http";
 import { currentSession } from "../session";
 import { d1SessionStore } from "../session-store";
 import { parseAllowlist, isAllowedEmail } from "../google-oidc";
 
 export type Api = { Bindings: Env; Variables: { actor: string } };
 export const api = new Hono<Api>({ strict: false });
+// Nothing under /api may be cached, whatever shape it takes.
+api.use("*", async (c, next) => {
+  await next();
+  c.res = withNoStore(c.res);
+});
 const retired = () =>
   jsonError(
     "Legacy execution retired. Import observations or SARIF instead. Local status does not establish remote stop.",

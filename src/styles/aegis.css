@@ -222,6 +222,55 @@ h1 {
   border-color: hsl(var(--glass-edge));
   box-shadow: var(--shadow-control);
 }
+#email-toggle.secondary, #settings-btn.secondary { min-height: 44px; }
+.settings-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+}
+.settings-head h2 { margin: 0; }
+#settings-panel {
+  width: min(100%, var(--measure)); margin: 0 auto;
+  display: grid; gap: var(--sp-3);
+}
+#settings-panel[hidden] { display: none !important; }
+.settings-field { display: grid; gap: var(--sp-2); max-width: 320px; }
+.settings-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.compute-list { display: grid; gap: var(--sp-2); margin: 0; }
+.compute-list div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: var(--sp-2); }
+.compute-list dt { color: hsl(var(--faint)); font-size: 0.8rem; }
+.compute-list dd { margin: 0; color: hsl(var(--muted)); overflow-wrap: anywhere; }
+
+/* Display preferences: attributes on <html>, applied before first paint by
+   the client script and re-applied on every change. */
+[data-contrast="high"] {
+  --fg: 220 30% 100%;
+  --muted: 220 16% 88%;
+  --faint: 220 14% 78%;
+  --glass-edge: 220 40% 92% / 0.38;
+  --glass-edge-soft: 220 40% 92% / 0.28;
+  --glass-edge-strong: 220 40% 96% / 0.5;
+  --glass-bg: 220 28% 16% / 0.72;
+  --glass-bg-strong: 220 30% 18% / 0.85;
+  --glass-bg-input: 220 30% 14% / 0.82;
+  --ring: 150 80% 70%;
+}
+[data-text-size="large"] body { font-size: 18px; }
+[data-motion="reduce"] *, [data-motion="reduce"] *::before, [data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+[data-motion="reduce"] .recon-graph .recon-sweep { animation: none; opacity: 0; }
+[data-motion="reduce"] .recon-graph .recon-node { animation: none; opacity: 1; transform: none; }
+[data-motion="reduce"] .recon-graph .recon-chip { animation: none; opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  .recon-graph .recon-sweep { animation: none; opacity: 0; }
+  .recon-graph .recon-node { animation: none; opacity: 1; transform: none; }
+  .recon-graph .recon-chip { animation: none; opacity: 1; transform: none; }
+}
 
 main {
   width: 100%;
@@ -643,11 +692,51 @@ tbody td[colspan] {
 .proof-label { margin: var(--sp-1) 0 0; color: hsl(var(--faint)); font-size: 0.72rem; }
 .proof-block {
   margin: 0; padding: var(--sp-2);
-  max-height: 12rem; overflow: auto;
+  max-height: 16rem; overflow: auto;
   font-family: var(--font-mono); font-size: 0.72rem; line-height: 1.5;
   color: hsl(var(--fg)); white-space: pre-wrap; overflow-wrap: anywhere;
   background-color: hsl(var(--shade) / 0.45);
   border: 1px solid hsl(var(--glass-edge)); border-radius: var(--r-chip);
+}
+.proof-explainer { margin: 0; font-size: 0.78rem; color: hsl(var(--muted)); }
+
+/* rich text (description/remediation): parser output only, glass-quiet
+   spacing; links take the signal colour with an underline like the rest
+   of main. The list sits inside the detail grid cell, so its margins are
+   the cell's own rhythm rather than a second panel's. */
+.finding-rich p { margin: 0 0 var(--sp-1); }
+.finding-rich p:last-child { margin-bottom: 0; }
+.finding-rich ul, .finding-rich ol { margin: 0 0 var(--sp-1); padding-left: var(--sp-6); }
+.finding-rich li { margin: var(--sp-1) 0; }
+.finding-rich code {
+  font-family: var(--font-mono); font-size: 0.86em;
+  background-color: hsl(var(--glass-chip-hover));
+  border: 1px solid hsl(var(--glass-edge-soft)); border-radius: var(--r-chip);
+  padding: 0 var(--sp-1);
+}
+.finding-rich a {
+  color: hsl(var(--accent));
+  text-decoration: underline;
+  text-decoration-color: hsl(var(--accent-soft));
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* raw artifact: the link is a touchable row (44px minimum), the stored
+   key beneath it is muted mono — the machine value, not the affordance. */
+.finding-raw { display: grid; gap: var(--sp-1); }
+.raw-artifact-link {
+  display: inline-flex; align-items: center;
+  min-height: 44px; padding: var(--sp-2) 0;
+  color: hsl(var(--accent));
+  text-decoration: underline;
+  text-decoration-color: hsl(var(--accent-soft));
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.raw-ref {
+  font-family: var(--font-mono); font-size: 0.72rem;
+  color: hsl(var(--faint)); overflow-wrap: anywhere;
 }
 
 /* severity chip: the word carries the state, colour only reinforces it */
@@ -771,6 +860,7 @@ footer span:first-child { color: hsl(var(--muted)); }
   main { padding-top: var(--sp-6); }
   section { padding: var(--sp-4); }
   #session-nav { margin-left: 0; width: 100%; }
+  .compute-list div { grid-template-columns: minmax(0, 1fr); }
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: var(--sp-6); }
   #signin-notice { padding: 0; }
   .pipeline-steps, .tool-roster { grid-template-columns: minmax(0, 1fr); }
@@ -788,19 +878,6 @@ footer span:first-child { color: hsl(var(--muted)); }
   #invasion-confirm .actions button { flex: 1 1 auto; }
   footer { justify-content: flex-start; }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-  /* The global collapse keeps animation-delay, so the graph's staggered
-     parts must be switched off and pinned to their final state here. */
-  .recon-graph .recon-sweep { animation: none; opacity: 0; }
-  .recon-graph .recon-node { animation: none; opacity: 1; transform: none; }
-  .recon-graph .recon-chip { animation: none; opacity: 1; transform: none; }
-}
-
 /* Blue Team review */
 .blue-team { display: grid; gap: var(--sp-2); min-width: 0; }
 .blue-team h3 { margin-top: var(--sp-6); }

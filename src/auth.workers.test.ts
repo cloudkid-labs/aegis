@@ -54,4 +54,40 @@ describe("auth routes", () => {
     const after = await SELF.fetch("https://aegis.test/api/scans", { headers: { cookie } });
     expect(after.status).toBe(401);
   });
+
+  it("a session for an email outside the allowlist is refused everywhere", async () => {
+    const store = d1SessionStore(testEnv.AEGIS_DB);
+    const token = "S".repeat(43);
+    const now = Date.now();
+    await store.create(await sha256Hex(token), "stranger@example.com", now, now + 100_000);
+    const cookie = `${SESSION_COOKIE}=${token}`;
+
+    const me = await SELF.fetch("https://aegis.test/auth/me", { headers: { cookie } });
+    expect(await me.json()).toEqual({ authenticated: false });
+    expect(me.headers.get("cache-control")).toBe("private, no-store");
+
+    // Even with the bearer key attached, a revoked session must not fall
+    // through to the automation path.
+    const scans = await SELF.fetch("https://aegis.test/api/scans", {
+      headers: { cookie, authorization: "Bearer test-api-key" },
+    });
+    expect(scans.status).toBe(401);
+    expect(await scans.json()).toEqual({ error: "Sign in required" });
+  });
+
+  it("a browser state change from a foreign origin is refused", async () => {
+    const store = d1SessionStore(testEnv.AEGIS_DB);
+    const token = "T".repeat(43);
+    const now = Date.now();
+    await store.create(await sha256Hex(token), "operator@example.com", now, now + 100_000);
+    const cookie = `${SESSION_COOKIE}=${token}`;
+
+    const res = await SELF.fetch("https://aegis.test/api/scopes", {
+      method: "POST",
+      headers: { cookie, origin: "https://evil.example", "content-type": "application/json" },
+      body: JSON.stringify({ domain: "example.com" }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "Same origin required" });
+  });
 });

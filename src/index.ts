@@ -13,8 +13,7 @@ import {
   handleLogout,
   handleMe,
 } from "./google-oidc";
-import { json, jsonError } from "./http";
-
+import { json, jsonError, withNoStore } from "./http";
 import { withSecurityHeaders } from "./security-headers";
 import { api } from "./server/api";
 import { d1SessionStore } from "./session-store";
@@ -65,11 +64,7 @@ app.get("/auth/logout", (c) =>
   handleLogout(c.req.raw, d1SessionStore(c.env.AEGIS_DB)),
 );
 app.get("/auth/me", (c) =>
-  handleMe(
-    c.req.raw,
-    d1SessionStore(c.env.AEGIS_DB),
-    c.env.AEGIS_ALLOWED_EMAILS,
-  ),
+  handleMe(c.req.raw, d1SessionStore(c.env.AEGIS_DB), c.env),
 );
 
 app.notFound(() => jsonError("Not found", 404));
@@ -99,12 +94,12 @@ export default {
     ctx?: ExecutionContext,
   ): Promise<Response> {
     const { pathname } = new URL(request.url);
-    const response = isAppRoute(pathname)
+    const appRoute = isAppRoute(pathname);
+    const response = appRoute
       ? await app.fetch(request, env, ctx)
       : await env.ASSETS.fetch(request);
-    const secured = withSecurityHeaders(response);
-    if (isAppRoute(pathname))
-      secured.headers.set("cache-control", "private, no-store");
-    return secured;
+    // Operator data and session state never enter a cache; the Astro build
+    // keeps whatever caching the asset server gave it.
+    return withSecurityHeaders(appRoute ? withNoStore(response) : response);
   },
 } satisfies ExportedHandler<Env>;

@@ -46,6 +46,29 @@ node scripts/blue-team-scan.mjs --target lab.example.test --authorized-by "Opera
 - **Outputs:** `--out <dir>` defaults to `blue-team-report` and must be absent or empty. The CLI writes `blue-team-report.md` (prioritized findings with impact, evidence, CWE, concrete remediation and verification, assets, coverage/limitations and import steps), `blue-team-report.json`, `blue-team-observations.json` (exact `aegis-observations-v1` envelope) and `blue-team-findings.sarif` (exact `sarif-2.1.0` Aegis envelope wrapping a SARIF 2.1.0 log from producer `blue-team-pipeline`; exact pretty-written size ≤256 KiB, trimmed results reported in coverage and mark partial). The observations and SARIF files are directly importable into an Aegis scope without a hand-built wrapper. Raw bodies, query values, credentials, cookie names/values and auth headers are never stored; wildcard DNS, caps, truncation, dropped SARIF results or errors mark coverage partial, while excluded off-scope links/redirects are counted separately. Absence of a finding is not proof of a fix.
 - **Verification:** `node --check` on the new `.mjs` files and `npx vitest run scripts/blue-team` (fixture-only, no external network). No live external scan is run in tests or CI.
 
+## Verification compute provider
+
+This setting selects where verification and maintenance jobs run: the static
+build, the type check, the unit tests and the browser regression suite. It is
+read-only configuration — `src/config/execution-provider.ts` models and
+validates the setting and nothing else. There is no execution wiring in this
+change: the module does not dispatch, schedule or enqueue a job.
+
+GitHub Actions is the default and the fail-closed fallback. A missing, blank
+or unrecognised provider value resolves to `github-actions`.
+
+The Agent37 container option is disabled unless it is explicitly enabled
+(`enabled: true`) together with a validated container image reference and a
+resource ceiling. The image reference must be lowercase, must not contain
+whitespace, shell metacharacters, path traversal or option-like values, and may
+carry an optional `:tag` or an `@sha256:` digest of 64 hexadecimal characters.
+Resource ceilings are at most 2 CPU, 4096 MB of memory and 12 GB of disk; a
+value above a ceiling is rejected rather than truncated. When any of these
+checks fail, the provider resolves to disabled with a stated reason.
+
+No remote instance, container or credential was provisioned or contacted while
+adding this setting.
+
 ## Verification
 
 ```sh

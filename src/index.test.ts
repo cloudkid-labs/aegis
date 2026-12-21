@@ -80,3 +80,75 @@ describe("routing", () => {
     expect(await res.text()).toBe("asset");
   });
 });
+
+describe("response privacy", () => {
+  const env = {
+    ASSETS: fakeAssets,
+    AEGIS_API_KEY: "test-key",
+    AEGIS_ORIGIN: "https://aegis.test",
+    GOOGLE_CLIENT_ID: "test-client-id",
+    GOOGLE_CLIENT_SECRET: "test-client-secret",
+    AEGIS_ALLOWED_EMAILS: "operator@example.com",
+  } as unknown as Record<string, unknown>;
+
+  it("marks a successful API response private and uncacheable", async () => {
+    const res = await worker.fetch(new Request("https://aegis.test/api/health"), env as never);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("marks an API error response private and uncacheable", async () => {
+    for (const [path, status] of [["/api/scans", 401], ["/api/nope", 404]] as const) {
+      const res = await worker.fetch(new Request(`https://aegis.test${path}`), env as never);
+      expect(res.status).toBe(status);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+    }
+  });
+
+  it("marks an auth redirect private and uncacheable without changing Location or Set-Cookie", async () => {
+    const res = await worker.fetch(
+      new Request("https://aegis.test/auth/google/start", { redirect: "manual" }),
+      env as never,
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(new URL(res.headers.get("location")!).origin).toBe("https://accounts.google.com");
+    expect(res.headers.get("set-cookie")).toContain("__Host-aegis_oauth");
+  });
+
+  it("marks /auth/me private and uncacheable", async () => {
+    const res = await worker.fetch(new Request("https://aegis.test/auth/me"), env as never);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(await res.json()).toEqual({ authenticated: false });
+  });
+
+  it("marks a refused logout private and uncacheable", async () => {
+    const res = await worker.fetch(new Request("https://aegis.test/auth/logout"), env as never);
+    expect(res.status).toBe(403);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("leaves public static asset caching alone", async () => {
+    const assetsEnv = {
+      AEGIS_API_KEY: "test-key",
+      ASSETS: {
+        fetch: async () => new Response("body", {
+          status: 200,
+          headers: { "content-type": "text/css", "cache-control": "public, max-age=31536000, immutable" },
+        }),
+      },
+    };
+    const res = await worker.fetch(new Request("https://aegis.test/_astro/app.css"), assetsEnv as never);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  });
+
+  it("stamps the transport headers on app and static responses", async () => {
+    for (const path of ["/api/health", "/_astro/app.css"]) {
+      const res = await worker.fetch(new Request(`https://aegis.test${path}`), env as never);
+      expect(res.headers.get("strict-transport-security")).toBe("max-age=31536000; includeSubDomains");
+      expect(res.headers.get("permissions-policy")).toBe("geolocation=(), camera=(), microphone=()");
+      expect(res.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+    }
+  });
+});

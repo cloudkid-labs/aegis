@@ -140,7 +140,28 @@ describe("handleLogout", () => {
     const res = await handleLogout(new Request("https://aegis.test/auth/logout", { headers: { "sec-fetch-site": "cross-site" } }), memorySessionStore());
     expect(res.status).toBe(403);
   });
-  it("deletes the session and clears the cookie on a same-site navigation", async () => {
+  it("refuses when Sec-Fetch-Site is absent (fail closed)", async () => {
+    const store = memorySessionStore();
+    const token = "L".repeat(43);
+    await store.create(await sha256Hex(token), "operator@example.com", 1000, 9_999_999);
+    const res = await handleLogout(new Request("https://aegis.test/auth/logout", {
+      headers: { cookie: `${SESSION_COOKIE}=${token}` },
+    }), store);
+    expect(res.status).toBe(403);
+    // The session survives a refused logout.
+    expect(await store.get(await sha256Hex(token), 1000)).not.toBeNull();
+  });
+  it("refuses a same-site but cross-origin trigger", async () => {
+    const store = memorySessionStore();
+    const token = "M".repeat(43);
+    await store.create(await sha256Hex(token), "operator@example.com", 1000, 9_999_999);
+    const res = await handleLogout(new Request("https://aegis.test/auth/logout", {
+      headers: { "sec-fetch-site": "same-site", cookie: `${SESSION_COOKIE}=${token}` },
+    }), store);
+    expect(res.status).toBe(403);
+    expect(await store.get(await sha256Hex(token), 1000)).not.toBeNull();
+  });
+  it("deletes the session and clears the cookie on a same-origin navigation", async () => {
     const store = memorySessionStore();
     const token = "A".repeat(43);
     await store.create(await sha256Hex(token), "operator@example.com", 1000, 9_999_999);
@@ -157,7 +178,7 @@ describe("handleLogout", () => {
 
 describe("handleMe", () => {
   it("reports signed-out without a cookie", async () => {
-    const res = await handleMe(new Request("https://aegis.test/auth/me"), memorySessionStore(), env.AEGIS_ALLOWED_EMAILS);
+    const res = await handleMe(new Request("https://aegis.test/auth/me"), memorySessionStore(), env);
     expect(await res.json()).toEqual({ authenticated: false });
   });
   it("reports the signed-in email", async () => {
@@ -166,7 +187,36 @@ describe("handleMe", () => {
     const now = Date.now();
     await store.create(await sha256Hex(token), "operator@example.com", now, now + 100_000);
     const req = new Request("https://aegis.test/auth/me", { headers: { cookie: `${SESSION_COOKIE}=${token}` } });
-    expect(await handleMe(req, store, env.AEGIS_ALLOWED_EMAILS).then((r) => r.json())).toEqual({ authenticated: true, email: "operator@example.com" });
+    expect(await handleMe(req, store, env).then((r) => r.json())).toEqual({ authenticated: true, email: "operator@example.com" });
     expect(await currentSession(req, store)).not.toBeNull();
+  });
+  it("reports signed-out once the email leaves the allowlist", async () => {
+    const store = memorySessionStore();
+    const token = "N".repeat(43);
+    const now = Date.now();
+    await store.create(await sha256Hex(token), "operator@example.com", now, now + 100_000);
+    const req = new Request("https://aegis.test/auth/me", { headers: { cookie: `${SESSION_COOKIE}=${token}` } });
+    const revoked = { ...env, AEGIS_ALLOWED_EMAILS: "someone-else@example.com" } as Env;
+    expect(await handleMe(req, store, revoked).then((r) => r.json())).toEqual({ authenticated: false });
+  });
+  it("reports signed-out when the allowlist is empty or missing", async () => {
+    for (const allowed of ["", undefined] as const) {
+      const store = memorySessionStore();
+      const token = "O".repeat(43);
+      const now = Date.now();
+      await store.create(await sha256Hex(token), "operator@example.com", now, now + 100_000);
+      const req = new Request("https://aegis.test/auth/me", { headers: { cookie: `${SESSION_COOKIE}=${token}` } });
+      const empty = { ...env, AEGIS_ALLOWED_EMAILS: allowed as unknown as string } as Env;
+      expect(await handleMe(req, store, empty).then((r) => r.json())).toEqual({ authenticated: false });
+    }
+  });
+  it("matches the allowlist case-insensitively", async () => {
+    const store = memorySessionStore();
+    const token = "P".repeat(43);
+    const now = Date.now();
+    await store.create(await sha256Hex(token), "OPERATOR@example.com", now, now + 100_000);
+    const req = new Request("https://aegis.test/auth/me", { headers: { cookie: `${SESSION_COOKIE}=${token}` } });
+    const mixed = { ...env, AEGIS_ALLOWED_EMAILS: "Operator@Example.com" } as Env;
+    expect(await handleMe(req, store, mixed).then((r) => r.json())).toEqual({ authenticated: true, email: "OPERATOR@example.com" });
   });
 });

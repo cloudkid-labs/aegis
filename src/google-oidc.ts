@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { constantTimeEqual } from "./auth";
 import type { Env } from "./env";
-import { json } from "./http";
+import { json, NO_STORE } from "./http";
 import { base64url, clearedSessionCookie, currentSession, endSession, randomToken, readCookie, startSession } from "./session";
 import type { SessionStore } from "./session-store";
 
@@ -103,7 +103,7 @@ function readOAuthState(request: Request): OAuthState | null {
 }
 
 function redirect(location: string, cookies: string[] = []): Response {
-  const headers = new Headers({ location, "cache-control": "no-store" });
+  const headers = new Headers({ location, "cache-control": NO_STORE });
   for (const cookie of cookies) headers.append("set-cookie", cookie);
   return new Response(null, { status: 302, headers });
 }
@@ -240,20 +240,28 @@ export async function handleGoogleCallback(
 }
 
 /**
- * GET /auth/logout — a same-site navigation only. A cross-site <img> or link
- * must not be able to sign the operator out (Sec-Fetch-Site: cross-site).
+ * GET /auth/logout — a same-origin navigation only. Anything else must not be
+ * able to sign the operator out: no header at all (a forged request that
+ * strips it), `same-site` (a sibling subdomain) and `cross-site` are refused.
  */
 export async function handleLogout(request: Request, store: SessionStore): Promise<Response> {
-  const site = request.headers.get("sec-fetch-site");
-  if (site === "cross-site") {
+  if (request.headers.get("sec-fetch-site") !== "same-origin") {
     return new Response("Cross-site logout refused", { status: 403 });
   }
   await endSession(request, store);
   return redirect(HOME, [clearedSessionCookie()]);
 }
 
-/** GET /auth/me — public sign-in state for the dashboard shell. */
-export async function handleMe(request: Request, store: SessionStore, allowlist: string): Promise<Response> {
+/**
+ * GET /auth/me — public sign-in state for the dashboard shell. The allowlist
+ * is re-read on every call, so an operator removed from AEGIS_ALLOWED_EMAILS
+ * is reported signed out immediately, without waiting for the session row to
+ * expire. The response shape for a valid session is unchanged.
+ */
+export async function handleMe(request: Request, store: SessionStore, env: Env): Promise<Response> {
   const session = await currentSession(request, store);
-  return json(session && isAllowedEmail(session.email, parseAllowlist(allowlist)) ? { authenticated: true, email: session.email } : { authenticated: false });
+  if (!session) return json({ authenticated: false });
+  const allowlist = parseAllowlist(env.AEGIS_ALLOWED_EMAILS);
+  if (!isAllowedEmail(session.email, allowlist)) return json({ authenticated: false });
+  return json({ authenticated: true, email: session.email });
 }
