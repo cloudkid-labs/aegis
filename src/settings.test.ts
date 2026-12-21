@@ -115,7 +115,7 @@ describe("buildExecutionProviderDisplay", () => {
 });
 
 describe("settings module source guards", () => {
-  const source = readFileSync(new URL("./settings.ts", import.meta.url), "utf8");
+  const source = readFileSync("src/settings.ts", "utf8");
 
   it("contains no network, process or shell primitives", () => {
     for (const forbidden of [

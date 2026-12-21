@@ -72,7 +72,7 @@ describe("auth routes", () => {
       headers: { cookie, authorization: "Bearer test-api-key" },
     });
     expect(scans.status).toBe(401);
-    expect(await scans.json()).toEqual({ error: "Unauthorized" });
+    expect(await scans.json()).toEqual({ error: "Sign in required" });
   });
 
   it("a browser state change from a foreign origin is refused", async () => {
@@ -82,11 +82,12 @@ describe("auth routes", () => {
     await store.create(await sha256Hex(token), "operator@example.com", now, now + 100_000);
     const cookie = `${SESSION_COOKIE}=${token}`;
 
-    const res = await SELF.fetch(`https://aegis.test/api/scans/${"0".repeat(32)}/cancel`, {
+    const res = await SELF.fetch("https://aegis.test/api/scopes", {
       method: "POST",
-      headers: { cookie, origin: "https://evil.example" },
+      headers: { cookie, origin: "https://evil.example", "content-type": "application/json" },
+      body: JSON.stringify({ domain: "example.com" }),
     });
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: "Cross-origin request refused" });
+    expect(await res.json()).toEqual({ error: "Same origin required" });
   });
 });

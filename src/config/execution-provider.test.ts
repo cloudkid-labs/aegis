@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import {
   AGENT37_PROVIDER,
@@ -426,10 +425,7 @@ describe("execution-provider module — static safety guard", () => {
   ];
 
   it("contains no network, process, container-client or environment access", () => {
-    const source = readFileSync(
-      fileURLToPath(new URL("./execution-provider.ts", import.meta.url)),
-      "utf8",
-    ).toLowerCase();
+    const source = readFileSync("src/config/execution-provider.ts", "utf8").toLowerCase();
     for (const token of FORBIDDEN_SOURCE_TOKENS) {
       expect(source, `module source must not contain "${token}"`).not.toContain(token);
     }

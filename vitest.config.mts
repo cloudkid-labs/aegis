@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config";
-import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 
 /**
  * Two projects, deliberately — same split as cloudkid-link's live-meetings
@@ -18,7 +18,7 @@ export default defineConfig({
       {
         test: {
           name: "node",
-          include: ["src/**/*.test.ts"],
+          include: ["src/**/*.test.ts", "scripts/blue-team/**/*.test.mjs"],
           exclude: ["src/**/*.workers.test.ts"],
         },
       },
@@ -27,12 +27,13 @@ export default defineConfig({
           cloudflareTest(async () => ({
             wrangler: { configPath: "./wrangler.jsonc" },
             miniflare: {
+              outboundService: () => {
+                throw new Error("Unmocked outbound fetch blocked in Worker tests");
+              },
               bindings: {
+                AEGIS_ROOTS: "example.com",
+                RDAP_TERMS_APPROVED: "false",
                 TEST_MIGRATIONS: await readD1Migrations("./migrations"),
-                AEGIS_API_KEY: "test-api-key",
-                EXECUTOR_TOKEN: "test-executor-token",
-                CALLBACK_SECRET: "test-callback-secret",
-                GITHUB_TOKEN: "test-github-token",
                 AEGIS_ORIGIN: "https://aegis.test",
                 GOOGLE_CLIENT_ID: "test-client-id",
                 GOOGLE_CLIENT_SECRET: "test-client-secret",

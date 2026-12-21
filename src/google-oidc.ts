@@ -205,7 +205,7 @@ export async function handleGoogleCallback(
 
   const clearFlow = oauthCookie("", 0);
   const failed = (reason: string) => {
-    console.warn("google-oidc: sign-in failed: " + reason);
+    console.warn("google-oidc: sign-in failed");
     return redirect(`${HOME}?signin=failed`, [clearFlow]);
   };
 

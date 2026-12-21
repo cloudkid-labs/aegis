@@ -878,3 +878,24 @@ footer span:first-child { color: hsl(var(--muted)); }
   #invasion-confirm .actions button { flex: 1 1 auto; }
   footer { justify-content: flex-start; }
 }
+/* Blue Team review */
+.blue-team { display: grid; gap: var(--sp-2); min-width: 0; }
+.blue-team h3 { margin-top: var(--sp-6); }
+.blue-team h4 { margin: var(--sp-4) 0 var(--sp-2); font-size: 0.9rem; color: hsl(var(--fg)); }
+.blue-team p { margin: var(--sp-2) 0; color: hsl(var(--muted)); overflow-wrap: anywhere; }
+.blue-team details {
+  border: 1px solid hsl(var(--glass-edge-soft)); border-radius: var(--r-control);
+  background-color: hsl(var(--glass-bg-input)); padding: var(--sp-3); margin: var(--sp-2) 0;
+}
+.blue-team summary { cursor: pointer; color: hsl(var(--fg)); font-weight: 600; overflow-wrap: anywhere; }
+.blue-team label { display: grid; gap: var(--sp-1); margin: var(--sp-3) 0 var(--sp-1); color: hsl(var(--muted)); font-size: 0.82rem; }
+.blue-team select, .blue-team input[type="text"], .blue-team textarea { width: 100%; max-width: 100%; min-width: 0; }
+.blue-team textarea {
+  font: inherit; font-size: 0.9rem; color: hsl(var(--fg));
+  background-color: hsl(var(--glass-bg-input)); border: 1px solid hsl(var(--glass-edge-soft));
+  border-radius: var(--r-control); padding: var(--sp-2) var(--sp-3); box-shadow: var(--shadow-input); resize: vertical;
+}
+.blue-team textarea:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 1px; }
+.blue-team label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: var(--sp-2); color: hsl(var(--fg)); font-size: 0.88rem; }
+.blue-team input[type="checkbox"] { flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: hsl(var(--accent)); }
+.blue-team fieldset { margin: var(--sp-2); }
