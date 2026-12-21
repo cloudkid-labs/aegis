@@ -1,4 +1,6 @@
 import { inventory } from "../inventory/routes";
+import { blue } from "../inventory/blue";
+import { rdap } from "../inventory/rdap";
 import { Invalid } from "../inventory/input";
 import { Hono } from "hono";
 import type { Env } from "../env";
@@ -46,29 +48,45 @@ for (const prefix of ["/scans", "/scopes", "/snapshots"]) {
     await next();
   });
 }
+// Derived only from the exact historical pair status='failed' AND error='timeout'; raw error is never selected for output.
+function withTimeoutRecorded(row: Record<string, unknown>) {
+  return {
+    ...row,
+    timeoutRecorded: row.timeoutRecorded === 1 || row.timeoutRecorded === true,
+  };
+}
 api.get("/scans", async (c) => {
   const after = c.req.query("cursor") ?? "";
   const { results } = await c.env.AEGIS_DB.prepare(
-    "SELECT id, phase, status, created_at FROM scans WHERE id>? ORDER BY id LIMIT 50",
+    "SELECT id, phase, status, created_at, (status='failed' AND error='timeout') AS timeoutRecorded FROM scans WHERE id>? ORDER BY id LIMIT 50",
   )
     .bind(after)
     .all();
   return c.json({
-    scans: results,
+    scans: results.map((r) =>
+      withTimeoutRecorded(r as Record<string, unknown>),
+    ),
     nextCursor: results.length === 50 ? results[49]!.id : null,
     legacy: true,
   });
 });
 api.get("/scans/:id", async (c) => {
   const scan = await c.env.AEGIS_DB.prepare(
-    "SELECT id, phase, status, created_at FROM scans WHERE id=?",
+    "SELECT id, phase, status, created_at, (status='failed' AND error='timeout') AS timeoutRecorded FROM scans WHERE id=?",
   )
     .bind(c.req.param("id"))
     .first();
-  return scan ? c.json({ scan, legacy: true }) : jsonError("Not found", 404);
+  return scan
+    ? c.json({
+        scan: withTimeoutRecorded(scan as Record<string, unknown>),
+        legacy: true,
+      })
+    : jsonError("Not found", 404);
 });
 api.get("/scans/:id/:section", retired);
 api.route("/", inventory);
+api.route("/", blue);
+api.route("/", rdap);
 api.onError((e) =>
   jsonError(
     e instanceof Invalid ? e.message : "Storage unavailable",

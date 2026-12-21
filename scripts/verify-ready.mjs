@@ -17,8 +17,8 @@ const r = await response.json();
 if (
   r.revision !== revision ||
   r.ready !== true ||
-  r.schema !== 5 ||
+  r.schema !== 6 ||
   r.retentionLag !== false
 )
   throw Error("Readiness revision, schema or retention check failed");
-console.log(`Verified ${revision} schema 5`);
+console.log(`Verified ${revision} schema 6`);

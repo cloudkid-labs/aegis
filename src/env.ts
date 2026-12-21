@@ -13,6 +13,7 @@ export interface Env {
   AEGIS_ROOTS: string;
   RELEASE_REVISION: string;
   PURGE_APPROVED?: string;
+  RDAP_TERMS_APPROVED?: string;
   WRITES_DISABLED?: string;
   AEGIS_ORIGIN: string;
   GOOGLE_CLIENT_ID: string;

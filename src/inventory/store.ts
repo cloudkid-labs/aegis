@@ -107,15 +107,36 @@ export async function publishSnapshot(
   return { snapshotId: id, status, accepted, excluded };
 }
 export async function purge(db: D1Database, now = new Date().toISOString()) {
-  await db.batch(
-    ["inventory_events", "snapshots"].map((table) =>
-      db
+  const tables = [
+    "inventory_events",
+    "snapshots",
+    "blue_grants",
+    "rdap_checks",
+    "blue_audit",
+  ];
+  await db.batch([
+    // Expired grants remain hidden while their unbounded change history drains.
+    db
+      .prepare(
+        `DELETE FROM blue_changes WHERE rowid IN (
+           SELECT c.rowid FROM blue_changes c JOIN blue_grants g ON g.id=c.grantId
+           WHERE g.expiresAt<=? ORDER BY g.expiresAt,g.id,c.ordinal,c.version LIMIT 50
+         )`,
+      )
+      .bind(now),
+    ...tables.map((table) => {
+      const key = table === "rdap_checks" ? "rowid" : "id";
+      const empty =
+        table === "blue_grants"
+          ? " AND NOT EXISTS (SELECT 1 FROM blue_changes WHERE grantId=blue_grants.id)"
+          : "";
+      return db
         .prepare(
-          `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE expiresAt<=? ORDER BY expiresAt,id LIMIT 50)`,
+          `DELETE FROM ${table} WHERE ${key} IN (SELECT ${key} FROM ${table} WHERE expiresAt<=?${empty} ORDER BY expiresAt,${key} LIMIT 50)`,
         )
-        .bind(now),
-    ),
-  );
+        .bind(now);
+    }),
+  ]);
 }
 export const SNAPSHOT =
   "id,scopeId,actor,format,sourceName,reference,observedAt,importedAt,status,accepted,excluded";
@@ -150,7 +171,7 @@ export function sarif(
     severity: string;
     fingerprint: string;
     parameter: string | null;
-    uncertain: number;
+    uncertain: boolean | number;
   }[],
 ) {
   return {

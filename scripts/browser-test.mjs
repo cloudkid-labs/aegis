@@ -74,6 +74,18 @@ try {
     "--command",
     `INSERT INTO sessions VALUES('${hash}','test@example.com',${Date.now()},${Date.now() + 600000})`,
   ]);
+  wrangler([
+    "d1",
+    "execute",
+    "AEGIS_DB",
+    "--config",
+    config,
+    "--local",
+    "--persist-to",
+    dir,
+    "--command",
+    "INSERT INTO scans(id,target,phase,status,created_at,updated_at,error) VALUES('legacy-timeout','https://user:SECRET-TARGET@example.com','explore','failed','2026-12-11T10:00:00Z','2026-12-11T10:00:00Z','timeout'),('legacy-cancelled','https://user:SECRET-TARGET@example.com','invasion','cancelled','2026-12-11T10:00:00Z','2026-12-11T10:00:00Z','timeout'),('legacy-failed','https://user:SECRET-TARGET@example.com','explore','failed','2026-12-11T10:00:00Z','2026-12-11T10:00:00Z','SECRET-FAIL-ERROR')",
+  ]);
   server = spawn(
     process.execPath,
     [
@@ -162,7 +174,7 @@ try {
   };
   const base = new URL(await upload(obs)).searchParams.get("snapshot");
   await p.goto(scopeUrl);
-  await upload({
+  const cert2 = new URL(await upload({
     ...obs,
     source: { ...source, reference: "cert-02" },
     records: [
@@ -170,14 +182,14 @@ try {
       record("docs.example.com"),
       record("external.invalid"),
     ],
-  });
+  })).searchParams.get("snapshot");
   await p.getByLabel("Baseline snapshot").selectOption(base);
   await p.getByRole("button", { name: "Compare", exact: true }).click();
   await p.getByText("first seen · docs.example.com").waitFor();
   await p.reload();
   await p.getByText("still observed · www.example.com").waitFor();
   await p.goto(scopeUrl);
-  await upload({
+  const sarifSnapshot = new URL(await upload({
     format: "sarif-2.1.0",
     source: { name: "fixture", reference: "sarif-01" },
     observedAt,
@@ -204,7 +216,7 @@ try {
         },
       ],
     },
-  });
+  })).searchParams.get("snapshot");
   const f = p.getByText("missing-header · https://example.com/");
   await f.focus();
   await p.keyboard.press("Enter");
@@ -231,16 +243,152 @@ try {
   ]);
   await p.getByLabel("Filter loaded evidence").fill("no matches");
   await p.getByText("No loaded evidence matches.").waitFor();
+  await p.goto(origin + "/?legacy=1");
+  await p.getByText("local timeout recorded").waitFor();
+  await p.getByText("local cancellation").waitFor();
+  await p.getByText("termination unknown").first().waitFor();
+  const body = await p.locator("body").innerText();
+  assert.ok(!body.includes("SECRET-TARGET"));
+  assert.ok(!body.includes("SECRET-CANCEL-ERROR"));
+  assert.ok(!body.includes("SECRET-FAIL-ERROR"));
+  await p.goto(scopeUrl);
+  await p.getByLabel("Producer").selectOption("dnsx");
+  await p.getByLabel("Source reference").fill("dns-01");
+  await p.getByLabel("Observed at").fill("2026-12-11T10:00:00Z");
+  await p.getByLabel("Native report file").setInputFiles({
+    name: "dnsx.jsonl",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      [
+        '{"host":"v6.example.com","aaaa":["2001:db8::1"]}',
+        '{"host":"both.example.com","a":["192.0.2.1"],"aaaa":["2001:db8::2"]}',
+        '{"host":"alias.example.com","cname":["target.example.com"]}',
+        '{"host":"external.invalid","a":["192.0.2.9"]}',
+      ].join("\n") + "\n",
+    ),
+  });
+  await p.getByRole("button", { name: "Review native report" }).click();
+  await p.getByText(/IPv6-only 1/).waitFor();
+  await p.getByText(/no address evidence 1/).waitFor();
+  await p.getByText(/excluded 1/).waitFor();
+  await p.getByRole("button", { name: "Publish supported records" }).click();
+  await p.getByText("Download full snapshot SARIF").waitFor();
+  await p.goto(scopeUrl);
+  await p.getByLabel("Producer").selectOption("subfinder");
+  await p.getByLabel("Source reference").fill("bad-01");
+  await p.getByLabel("Observed at").fill("2026-12-11T10:00:00Z");
+  await p.getByLabel("Native report file").setInputFiles({
+    name: "subfinder-bad.jsonl",
+    mimeType: "application/json",
+    buffer: Buffer.from('{"host":"www.example.com"}\n{bad\n'),
+  });
+  await p.getByRole("button", { name: "Review native report" }).click();
+  await p
+    .getByText("Defects: nothing was published", { exact: false })
+    .waitFor();
+  assert.equal(
+    await p.getByRole("button", { name: "Publish supported records" }).isDisabled(),
+    true,
+  );
+  assert.ok(p.url().includes("scope="));
+  await p.goto(scopeUrl);
+  await p.locator("summary").filter({hasText:"Host timeline"}).first().click();
+  await p.getByLabel("Host").fill("www.example.com");
+  await p.getByRole("button", { name: "Show host history" }).click();
+  await p.getByText("Accepted record #1", { exact: false }).first().waitFor();
+  await p.getByText("cert-01", { exact: false }).first().waitFor();
+  await p.reload();
+  await p.locator("summary").filter({hasText:"Host timeline"}).first().click();
+  await p.getByLabel("Host").fill("docs.example.com");
+  await p.getByRole("button", { name: "Show host history" }).click();
+  await p.getByText("First seen in loaded history").waitFor();
+  await p.getByText("cert-02", { exact: false }).first().waitFor();
+  await p.goto(scopeUrl);
+  const blueReport = new URL(await upload({
+    format: "sarif-2.1.0",
+    source: { name: "fixture", reference: "sarif-blue-01" },
+    observedAt,
+    log: {
+      version: "2.1.0",
+      runs: [
+        {
+          tool: { driver: { name: "fixture" } },
+          results: [
+            {
+              ruleId: "missing-header",
+              level: "error",
+              message: { text: "Operator-owned fixture finding." },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: "https://example.com/" },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  })).searchParams.get("snapshot");
+  await p.goto(scopeUrl);
+  await p.getByRole("link", { name: "Blue Team review and registration" }).click();
+  await p.getByText("Blue Team review approval").waitFor();
+  await p.getByLabel("Inventory snapshot").selectOption(cert2);
+  await p.getByLabel("SARIF report snapshot").selectOption(blueReport);
+  await p.getByLabel(/Optional advisory mappings/).fill("fixture,missing-header,CVE-2026-1234");
+  await p.getByRole("checkbox").check();
+  await p.getByRole("button", { name: "Approve selected pair" }).focus();
+  await p.keyboard.press("Enter");
+  await p.getByText("Currently approved pair").waitFor();
+  await p.locator("summary", { hasText: "#0 ·" }).click();
+  await p.getByText("Advisory candidate: CVE-2026-1234", { exact: false }).first().waitFor();
+  await p.getByText("Matched inventory host: no exact match in supplied inventory.").waitFor();
+  await p.getByLabel("Remediation state #0").selectOption("in-progress");
+  await p.getByLabel("Evidence ID #0 (not a URL)").fill("ticket-42");
+  await p.getByRole("button", { name: "Save remediation" }).click();
+  await p.waitForTimeout(500);
+  await p.reload();
+  await p.getByText("Currently approved pair").waitFor();
+  await p.locator("summary", { hasText: "#0 ·" }).click();
+  await p.getByText("Remediation: in-progress · version 1", { exact: false }).waitFor();
+  await p.getByRole("button", { name: "Read remediation history" }).click();
+  await p.getByText("Version 1 · in-progress · evidence ID ticket-42", { exact: false }).waitFor();
+  await p.getByRole("button", { name: "Revoke review approval" }).click();
+  await p.waitForTimeout(500);
+  await p.reload();
+  await p.getByRole("button", { name: "Approve selected pair" }).waitFor();
+  await p.getByText("blue-revoked", { exact: false }).waitFor();
+  await p.getByText("Provider terms gate: blocked.", { exact: false }).waitFor();
+  assert.equal(await p.getByRole("button", { name: "Approve registration permission" }).count(), 0);
+  assert.ok(!(await p.locator("body").innerText()).includes("SECRET-MARKER"));
   assert.deepEqual(external, []);
   console.log(
-    "PASS sample, signed-in import, coverage, stable compare, keyboard triage, filtered-empty, schema-valid download, no destination egress",
+    "PASS sample, signed-in import, coverage, stable compare, keyboard triage, filtered-empty, schema-valid download, legacy history, native report, defect rejection, host timeline, no destination egress",
   );
 } finally {
-  await browser?.close();
+  try {
+    await browser?.close();
+  } catch {}
   if (server?.pid) {
+    if (process.platform === "win32") {
+      try {
+        execFileSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], {
+          stdio: "ignore",
+        });
+      } catch {}
+    } else {
+      try {
+        process.kill(-server.pid, "SIGTERM");
+      } catch {}
+    }
+  }
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    await new Promise((r) => setTimeout(r, 500));
     try {
-      process.kill(-server.pid, "SIGTERM");
+      rmSync(dir, { recursive: true, force: true });
     } catch {}
   }
-  rmSync(dir, { recursive: true, force: true });
 }

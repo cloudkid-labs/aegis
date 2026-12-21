@@ -4,6 +4,7 @@
 // Cloudflare adapter and src/security-headers.ts for the headers stamped on
 // every response, static ones included.
 import { purge } from "./inventory/store";
+import { runRdap } from "./inventory/rdap";
 import { Hono } from "hono";
 import type { Env } from "./env";
 import {
@@ -24,22 +25,30 @@ const app = new Hono<{ Bindings: Env }>({ strict: false });
 app.get("/api/health", () => json({ ok: true }));
 app.get("/api/ready", async (c) => {
   try {
-    const schema = await c.env.AEGIS_DB.prepare(
-      "SELECT name FROM d1_migrations WHERE name='0005_inventory.sql'",
-    ).first();
-    if (!schema) return jsonError("Inventory migration missing", 503);
-    const t = new Date().toISOString();
+    const migrations = await c.env.AEGIS_DB.prepare(
+      "SELECT count(DISTINCT name) AS n FROM d1_migrations WHERE name IN ('0005_inventory.sql','0006_blue.sql')",
+    ).first<number>("n");
+    if (migrations !== 2) return jsonError("Inventory migration missing", 503);
+    // Changes inherit grant expiry, just as findings inherit snapshot expiry.
     const lag = await c.env.AEGIS_DB.prepare(
-      "SELECT EXISTS(SELECT 1 FROM snapshots WHERE expiresAt<=?) OR EXISTS(SELECT 1 FROM inventory_events WHERE expiresAt<=?) AS lag",
+      `SELECT EXISTS(SELECT 1 FROM snapshots WHERE expiresAt<=?1)
+           OR EXISTS(SELECT 1 FROM inventory_events WHERE expiresAt<=?1)
+           OR EXISTS(SELECT 1 FROM blue_grants WHERE expiresAt<=?1)
+           OR EXISTS(SELECT 1 FROM rdap_checks WHERE expiresAt<=?1)
+           OR EXISTS(SELECT 1 FROM blue_audit WHERE expiresAt<=?1) AS lag`,
     )
-      .bind(t, t)
-      .first<{ lag: number }>();
-    return c.json({
-      ready: true,
-      revision: c.env.RELEASE_REVISION,
-      schema: 5,
-      retentionLag: !!lag?.lag,
-    });
+      .bind(new Date().toISOString())
+      .first<number>("lag");
+    const retentionLag = lag !== 0;
+    return c.json(
+      {
+        ready: !retentionLag,
+        revision: c.env.RELEASE_REVISION,
+        schema: 6,
+        retentionLag,
+      },
+      retentionLag ? 503 : 200,
+    );
   } catch {
     return jsonError("Inventory schema unavailable", 503);
   }
@@ -81,6 +90,8 @@ export function isAppRoute(pathname: string): boolean {
 export default {
   async scheduled(_event: ScheduledController, env: Env) {
     if (env.PURGE_APPROVED === "true") await purge(env.AEGIS_DB);
+    if (env.RDAP_TERMS_APPROVED === "true" && env.WRITES_DISABLED !== "true")
+      await runRdap(env);
   },
   async fetch(
     request: Request,
